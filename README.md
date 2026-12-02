@@ -91,7 +91,7 @@ flowchart LR
     CI -->|on merge to main| CD --> GHCR
 
     classDef planned stroke-dasharray: 6 4
-    class FE,SIM,EVI,PROM,GRAF,CD,GHCR planned
+    class SIM,EVI,PROM,GRAF,CD,GHCR planned
 ```
 
 ## Repository layout
@@ -111,10 +111,12 @@ flowchart LR
 │       ├── model_store.py   loads @champion from the registry, hot reload
 │       ├── prediction_log.py `predictions` table (Postgres) written on every forecast
 │       └── metrics.py       Prometheus metrics served on /metrics
+│   └── frontend/            Flask frontend: form -> POST /predict, explains the forecast
 ├── tests/                   pytest suite (runs in CI on synthetic data)
 ├── docker/mlflow/           MLflow tracking server image
 ├── docker/api/              model API image
-├── docker-compose.yml       local stack: MLflow, Postgres, API
+├── docker/frontend/         frontend image (Flask + gunicorn, no ML stack)
+├── docker-compose.yml       local stack: MLflow, Postgres, API, frontend
 ├── .github/workflows/ci.yml lint + tests on every push and PR, API container integration test
 └── data/raw/                local data only (git-ignored)
 ```
@@ -138,7 +140,7 @@ cp .env.example .env          # Windows: copy .env.example .env
 ### 1. Start the stack
 
 ```bash
-docker compose up -d --build  # MLflow UI http://localhost:5000, API http://localhost:8000/docs
+docker compose up -d --build  # MLflow :5000, API :8000/docs, frontend http://localhost:8080
 ```
 
 ### 2. Get the data
@@ -178,6 +180,9 @@ curl -X POST http://localhost:8000/predict -H "Content-Type: application/json" -
 ```
 
 Interactive docs (try every endpoint from the browser): http://localhost:8000/docs.
+Or open the **frontend** at http://localhost:8080: pick an example (calm, typical,
+turbulent) or type the features, and it shows the forecast, the implied ±1σ move over the
+week, and how it compares with the naive baseline.
 
 ### Teardown
 
@@ -252,7 +257,8 @@ pytest -v
 | `test_models.py` | models beat the naive baseline, forecasts positive and in a sane range, higher recent vol raises the forecast |
 | `test_training_pipeline.py` | every model saves and reloads; a full run logs to MLflow and registers a loadable `@champion` |
 | `test_api.py` | API in process against a freshly trained champion: forecasts equal the registry model's, predictions logged, 422 on invalid or inconsistent input, 503 without a champion, hot reload, admin token, metrics, a database outage doesn't fail predictions |
-| `test_api_container.py` | integration test against the running containers (CI job `api-integration`): champion loaded, `/predict` works and rows land in Postgres, invalid input rejected, metrics exposed |
+| `test_frontend.py` | frontend in process against the real API: the form shows the served model and the API's forecast, bad input is reported on the form (both its own checks and the API's 422s), API down / no champion reported instead of crashing |
+| `test_api_container.py` | integration test against the running containers (CI job `api-integration`): champion loaded, `/predict` works and rows land in Postgres, invalid input rejected, metrics exposed, the frontend container gets a forecast from the API container |
 
 `test_api_container.py` is skipped unless `VOLFORECAST_API_URL` is set. To run it locally:
 
@@ -261,6 +267,7 @@ docker compose up -d --build --wait
 python -m volforecast.train --synthetic && curl -X POST localhost:8000/model/reload
 export VOLFORECAST_API_URL=http://localhost:8000
 export VOLFORECAST_DATABASE_URL=postgresql+psycopg://volforecast:volforecast@localhost:5432/volforecast
+export VOLFORECAST_FRONTEND_URL=http://localhost:8080
 pytest -m integration -v
 ```
 
@@ -271,11 +278,11 @@ Planned: drift detection test.
 | Tool | Role in this project | Status |
 |---|---|---|
 | **MLflow** | tracking server (SQLite backend, proxied artifact store) + model registry | done |
-| **Docker Compose** | `docker compose up` starts the whole stack locally | MLflow, Postgres, API done; other services planned |
+| **Docker Compose** | `docker compose up` starts the whole stack locally | MLflow, Postgres, API, frontend done; other services planned |
 | **GitHub Actions** | CI: ruff + pytest on every push and PR, plus an integration job that tests the API container; CD: build images and push to GHCR on merge to main | CI done, CD planned |
 | **Prefect** | runs the training pipeline as a flow and retrains when drift is detected | planned |
 | **FastAPI** | model API: loads `@champion` from the registry, validated `/predict`, `/metrics`, hot reload | done |
-| **Flask** | frontend form that calls the model API | planned |
+| **Flask** | frontend form that calls the model API | done |
 | **Traffic simulator** | replays unseen 2025 data, with a switch to inject drift | planned |
 | **Evidently** | data drift and model performance reports from logged predictions | planned |
 | **PostgreSQL** | stores logged predictions and Evidently metrics | prediction log done, Evidently metrics planned |

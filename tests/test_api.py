@@ -18,7 +18,6 @@ from volforecast.api.app import create_app
 from volforecast.api.model_store import ModelStore
 from volforecast.api.prediction_log import PredictionLog, predictions
 from volforecast.api.schemas import FeatureRow
-from volforecast.train import run_training
 
 ROW = {
     "permno": 10001,
@@ -30,27 +29,6 @@ ROW = {
     "ret_m": 0.03,
     "log_volume_ratio": 0.1,
 }
-
-
-@pytest.fixture(scope="module")
-def registry(tmp_path_factory):
-    """Tracking URI of a store whose @champion is a model trained on synthetic data."""
-    root = tmp_path_factory.mktemp("mlflow")
-    uri = f"sqlite:///{root / 'mlflow.db'}"
-    mlflow.set_tracking_uri(uri)
-    mlflow.create_experiment("pytest-api", artifact_location=(root / "artifacts").as_uri())
-    out = run_training(
-        synthetic=True,
-        tracking_uri=uri,
-        experiment="pytest-api",
-        candidates=[
-            ("naive_rv_m", "naive", {}),
-            ("har_ols", "har_ols", {}),
-            ("harx_ridge_a10", "harx_ridge", {"alpha": 10.0}),
-        ],
-    )
-    assert out["champion"] is not None
-    return uri
 
 
 @pytest.fixture()
