@@ -1,8 +1,12 @@
 # Local stack: `docker compose up -d` starts it, `docker compose down` stops it
-# (`docker compose down -v` also deletes the MLflow database and artifacts).
+# (`docker compose down -v` also deletes the MLflow database, artifacts and the prediction log).
+#
+#   MLflow    http://localhost:5000
+#   API       http://localhost:8000/docs
+#   Postgres  localhost:5432 (prediction log)
 #
 # Still to be added (one feature branch each, see README "Team & task split"):
-#   api, frontend, postgres, prometheus, grafana, evidently, traffic-simulator, prefect
+#   frontend, prometheus, grafana, evidently, traffic-simulator, prefect
 name: sp500-vol
 
 services:
@@ -25,5 +29,45 @@ services:
       start_period: 20s
     restart: unless-stopped
 
+  # Prediction log written by the API, read by the monitoring jobs
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-volforecast}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-volforecast}
+      POSTGRES_DB: ${POSTGRES_DB:-volforecast}
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
+  # Model API: serves sp500-vol-forecaster@champion. Starts even before a champion is
+  # registered (/predict answers 503 until then; POST /model/reload picks up a new one).
+  api:
+    build:
+      context: .
+      dockerfile: docker/api/Dockerfile
+    image: sp500-vol/api:local
+    environment:
+      MLFLOW_TRACKING_URI: http://mlflow:5000
+      MLFLOW_MODEL_NAME: ${MLFLOW_MODEL_NAME:-sp500-vol-forecaster}
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-volforecast}:${POSTGRES_PASSWORD:-volforecast}@postgres:5432/${POSTGRES_DB:-volforecast}
+      ADMIN_TOKEN: ${ADMIN_TOKEN:-}
+    ports:
+      - "8000:8000"
+    depends_on:
+      mlflow:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
+    restart: unless-stopped
+
 volumes:
   mlflow-data:
+  postgres-data:

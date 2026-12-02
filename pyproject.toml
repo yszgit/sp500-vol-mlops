@@ -21,6 +21,16 @@ dependencies = [
 dev = [
     "pytest>=8",
     "ruff>=0.6",
+    "httpx>=0.27",  # FastAPI TestClient
+    "volforecast[api]",
+]
+# Model API (FastAPI): serves @champion, logs predictions to Postgres
+api = [
+    "fastapi>=0.115",
+    "uvicorn[standard]>=0.30",
+    "prometheus-client>=0.20",
+    "sqlalchemy>=2.0",
+    "psycopg[binary]>=3.2",
 ]
 # Only needed to pull raw data from WRDS (requires a WRDS account with CRSP access)
 ingest = [
@@ -33,6 +43,9 @@ where = ["src"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-ra"
+markers = [
+    "integration: needs the running docker compose stack (set VOLFORECAST_API_URL)",
+]
 filterwarnings = [
     "ignore::DeprecationWarning",
     "ignore::FutureWarning",
