@@ -1,0 +1,21 @@
+# Run the stack from the images the CD workflow publishes to GitHub Container Registry,
+# instead of building them locally. Use it on top of docker-compose.yml:
+#
+#   docker compose -f docker-compose.yml -f docker-compose.ghcr.yml pull
+#   docker compose -f docker-compose.yml -f docker-compose.ghcr.yml up -d
+#
+# IMAGE_TAG picks the version: `latest` (default, the newest commit on main) or
+# `sha-<7-char commit>` for the images of one specific commit. Everything else (ports,
+# volumes, environment) comes from docker-compose.yml.
+services:
+  mlflow:
+    image: ghcr.io/yszgit/sp500-vol-mlflow:${IMAGE_TAG:-latest}
+    pull_policy: always
+
+  api:
+    image: ghcr.io/yszgit/sp500-vol-api:${IMAGE_TAG:-latest}
+    pull_policy: always
+
+  frontend:
+    image: ghcr.io/yszgit/sp500-vol-frontend:${IMAGE_TAG:-latest}
+    pull_policy: always
