@@ -1,6 +1,7 @@
 # S&P 500 Volatility Forecasting: an end-to-end MLOps system
 
 [![CI](https://github.com/yszgit/sp500-vol-mlops/actions/workflows/ci.yml/badge.svg)](https://github.com/yszgit/sp500-vol-mlops/actions/workflows/ci.yml)
+[![CD](https://github.com/yszgit/sp500-vol-mlops/actions/workflows/cd.yml/badge.svg)](https://github.com/yszgit/sp500-vol-mlops/actions/workflows/cd.yml)
 
 INSY 684 group project (McGill, Fall 2026). The focus is MLOps: a reproducible training
 pipeline, experiment tracking, a model registry, containerized serving, monitoring and CI/CD.
@@ -69,7 +70,7 @@ flowchart LR
 
     subgraph GH["GitHub"]
         CI["Actions CI<br/>ruff + pytest"]
-        CD["Actions CD<br/>build images"]
+        CD["Actions CD<br/>build, smoke test, push images"]
         GHCR[("GHCR")]
     end
 
@@ -91,7 +92,7 @@ flowchart LR
     CI -->|on merge to main| CD --> GHCR
 
     classDef planned stroke-dasharray: 6 4
-    class SIM,EVI,PROM,GRAF,CD,GHCR planned
+    class SIM,EVI,PROM,GRAF planned
 ```
 
 ## Repository layout
@@ -117,7 +118,9 @@ flowchart LR
 ├── docker/api/              model API image
 ├── docker/frontend/         frontend image (Flask + gunicorn, no ML stack)
 ├── docker-compose.yml       local stack: MLflow, Postgres, API, frontend
+├── docker-compose.ghcr.yml  override: run the stack from the images published to GHCR
 ├── .github/workflows/ci.yml lint + tests on every push and PR, API container integration test
+├── .github/workflows/cd.yml build, smoke-test and publish the images to GHCR
 └── data/raw/                local data only (git-ignored)
 ```
 
@@ -141,6 +144,14 @@ cp .env.example .env          # Windows: copy .env.example .env
 
 ```bash
 docker compose up -d --build  # MLflow :5000, API :8000/docs, frontend http://localhost:8080
+```
+
+Or skip the local build and run the images that CD published from `main`
+(see [Continuous delivery](#continuous-delivery)):
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.ghcr.yml pull
+docker compose -f docker-compose.yml -f docker-compose.ghcr.yml up -d
 ```
 
 ### 2. Get the data
@@ -258,6 +269,7 @@ pytest -v
 | `test_training_pipeline.py` | every model saves and reloads; a full run logs to MLflow and registers a loadable `@champion` |
 | `test_api.py` | API in process against a freshly trained champion: forecasts equal the registry model's, predictions logged, 422 on invalid or inconsistent input, 503 without a champion, hot reload, admin token, metrics, a database outage doesn't fail predictions |
 | `test_frontend.py` | frontend in process against the real API: the form shows the served model and the API's forecast, bad input is reported on the form (both its own checks and the API's 422s), API down / no champion reported instead of crashing |
+| `test_cd.py` | every `docker/<name>/Dockerfile` is built and published by the CD workflow the same way compose builds it, and the GHCR override runs exactly those images |
 | `test_api_container.py` | integration test against the running containers (CI job `api-integration`): champion loaded, `/predict` works and rows land in Postgres, invalid input rejected, metrics exposed, the frontend container gets a forecast from the API container |
 
 `test_api_container.py` is skipped unless `VOLFORECAST_API_URL` is set. To run it locally:
@@ -273,13 +285,37 @@ pytest -m integration -v
 
 Planned: drift detection test.
 
+## Continuous delivery
+
+`.github/workflows/cd.yml` turns every merge into `main` into published Docker images on
+GitHub Container Registry:
+
+| Image | Built from |
+|---|---|
+| `ghcr.io/yszgit/sp500-vol-mlflow` | `docker/mlflow/Dockerfile` |
+| `ghcr.io/yszgit/sp500-vol-api` | `docker/api/Dockerfile` |
+| `ghcr.io/yszgit/sp500-vol-frontend` | `docker/frontend/Dockerfile` |
+
+1. **Pull request into `main`**: each image is built and smoke-tested (the container starts
+   and imports its app) but not pushed, so a broken Dockerfile shows up before the merge.
+2. **Merge into `main`** (which already passed CI under branch protection): the images are
+   built, smoke-tested and pushed, tagged `latest` and `sha-<7-char commit>`.
+3. **Verify**: a fresh runner starts the stack from the just-published images with
+   `docker-compose.ghcr.yml`, trains and registers a champion on synthetic data, reloads the
+   API and gets a forecast through the API and the frontend.
+
+To run a specific version, set `IMAGE_TAG`, e.g. `IMAGE_TAG=sha-0ef4324` before the
+`docker compose -f docker-compose.yml -f docker-compose.ghcr.yml` commands. If the packages
+are private, log in first with `docker login ghcr.io` (GitHub username + a personal access
+token with `read:packages`).
+
 ## Tools
 
 | Tool | Role in this project | Status |
 |---|---|---|
 | **MLflow** | tracking server (SQLite backend, proxied artifact store) + model registry | done |
 | **Docker Compose** | `docker compose up` starts the whole stack locally | MLflow, Postgres, API, frontend done; other services planned |
-| **GitHub Actions** | CI: ruff + pytest on every push and PR, plus an integration job that tests the API container; CD: build images and push to GHCR on merge to main | CI done, CD planned |
+| **GitHub Actions** | CI: ruff + pytest on every push and PR, plus an integration job that tests the API container; CD: build, smoke-test and push images to GHCR on merge to main, then run the stack from them | done |
 | **Prefect** | runs the training pipeline as a flow and retrains when drift is detected | planned |
 | **FastAPI** | model API: loads `@champion` from the registry, validated `/predict`, `/metrics`, hot reload | done |
 | **Flask** | frontend form that calls the model API | done |
@@ -301,14 +337,15 @@ PRs with real comments.
 | Renkai Zhu ([@Kevin04Bill](https://github.com/Kevin04Bill)) | Serving | `feature/model-api`, `feature/frontend` | FastAPI model API (loads `@champion`, `/predict` with input validation, `/metrics`, logs predictions to Postgres), Flask frontend, API integration test |
 | Pengxin Wu ([@pengxin1020-lgtm](https://github.com/pengxin1020-lgtm)) | Monitoring | `feature/monitoring` | Postgres schema, Evidently drift/performance job, Prometheus, Grafana dashboards + alerts as code, drift-detection test, dashboard screenshots for this README |
 
-Hand-offs: Team 2 serves the model that the training pipeline registers, Team 3 monitors
-the predictions Team 2 logs, and Team 3's drift alert triggers Team 1's retraining flow.
+Hand-offs: Renkai's API serves the model that Shaoze's training pipeline registers, Pengxin
+monitors the predictions the API logs, and Pengxin's drift alert triggers Francois's retraining
+flow, which registers a new champion and calls `POST /model/reload`.
 
 ## Git workflow
 
 - `main` is protected: no direct pushes. Changes land through a pull request that needs
   **one approving review from a teammate who is not the author** and **green CI**
-  (`lint` and `test`).
+  (`lint`, `test` and `api-integration`).
 - One branch per change, named by type: `feature/<task>`, `fix/<bug>`, `docs/<topic>`.
 - Open a PR using the template: what changed, why, and how it was tested.
 - Reviews should contain real comments, not just a click on Approve.

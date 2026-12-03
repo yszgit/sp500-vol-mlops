@@ -22,6 +22,7 @@ dev = [
     "pytest>=8",
     "ruff>=0.6",
     "httpx>=0.27",  # FastAPI TestClient
+    "pyyaml>=6",  # tests/test_cd.py reads the workflow and compose files
     "volforecast[api,frontend]",
 ]
 # Model API (FastAPI): serves @champion, logs predictions to Postgres
