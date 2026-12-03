@@ -53,7 +53,7 @@ flowchart LR
     end
 
     subgraph SERVE["Serving"]
-        API["Model API, FastAPI<br/>/predict, /metrics"]
+        API["Model API, FastAPI<br/>/predict, /model, /metrics"]
         FE["Frontend, Flask"]
     end
 
@@ -61,7 +61,7 @@ flowchart LR
     SIM["Traffic simulator<br/>with drift switch"]
 
     subgraph MON["Monitoring"]
-        PG[("PostgreSQL<br/>predictions + drift metrics")]
+        PG[("PostgreSQL<br/>prediction log + drift metrics")]
         EVI["Evidently job"]
         PROM["Prometheus"]
         GRAF["Grafana<br/>dashboards + alerts"]
@@ -87,10 +87,11 @@ flowchart LR
     PROM --> GRAF
     PG --> GRAF
     GRAF -.->|drift alert triggers retraining| VALID
+    REG -.->|POST /model/reload after retraining| API
     CI -->|on merge to main| CD --> GHCR
 
     classDef planned stroke-dasharray: 6 4
-    class API,FE,SIM,PG,EVI,PROM,GRAF,CD,GHCR planned
+    class FE,SIM,EVI,PROM,GRAF,CD,GHCR planned
 ```
 
 ## Repository layout
@@ -103,11 +104,18 @@ flowchart LR
 │   ├── validation.py        data validation checks
 │   ├── features.py          HAR features, forward target, purged splits
 │   ├── models.py            model zoo, metrics, MLflow candidates
-│   └── train.py             training pipeline: MLflow tracking + registry
+│   ├── train.py             training pipeline: MLflow tracking + registry
+│   └── api/                 model API (FastAPI)
+│       ├── app.py           endpoints, request metrics, background prediction logging
+│       ├── schemas.py       request/response models and input validation
+│       ├── model_store.py   loads @champion from the registry, hot reload
+│       ├── prediction_log.py `predictions` table (Postgres) written on every forecast
+│       └── metrics.py       Prometheus metrics served on /metrics
 ├── tests/                   pytest suite (runs in CI on synthetic data)
 ├── docker/mlflow/           MLflow tracking server image
-├── docker-compose.yml       local stack
-├── .github/workflows/ci.yml lint + tests on every push and PR
+├── docker/api/              model API image
+├── docker-compose.yml       local stack: MLflow, Postgres, API
+├── .github/workflows/ci.yml lint + tests on every push and PR, API container integration test
 └── data/raw/                local data only (git-ignored)
 ```
 
@@ -130,7 +138,7 @@ cp .env.example .env          # Windows: copy .env.example .env
 ### 1. Start the stack
 
 ```bash
-docker compose up -d          # MLflow UI at http://localhost:5000
+docker compose up -d --build  # MLflow UI http://localhost:5000, API http://localhost:8000/docs
 ```
 
 ### 2. Get the data
@@ -157,12 +165,78 @@ parameters, train/validation metrics and the fitted model. The best model on val
 QLIKE is registered as **`sp500-vol-forecaster`** with the alias **`@champion`**, but only
 if it beats the naive baseline. Its test-year (2025) metrics are logged to the same run.
 
+### 4. Serve forecasts
+
+The API container (started in step 1) loads `@champion` at startup. If you registered the
+champion after the stack came up, tell it to pick it up, then ask for a forecast:
+
+```bash
+curl -X POST http://localhost:8000/model/reload
+curl -X POST http://localhost:8000/predict -H "Content-Type: application/json" -d '{
+  "instances": [{"permno": 14593, "as_of_date": "2025-06-13", "rv_d": 0.18, "rv_w": 0.22,
+                 "rv_m": 0.25, "mkt_rv_w": 0.16, "ret_m": 0.03, "log_volume_ratio": 0.1}]}'
+```
+
+Interactive docs (try every endpoint from the browser): http://localhost:8000/docs.
+
 ### Teardown
 
 ```bash
-docker compose down           # stop containers, keep MLflow data
-docker compose down -v        # also delete the MLflow database and artifacts
+docker compose down           # stop containers, keep MLflow data and the prediction log
+docker compose down -v        # also delete the MLflow database, artifacts and prediction log
 ```
+
+## Model API
+
+FastAPI service in `volforecast.api`, image `docker/api/Dockerfile`, port 8000.
+
+| Endpoint | What it does |
+|---|---|
+| `POST /predict` | forecasts for 1–1,000 feature rows; body `{"instances": [...], "source": "frontend"}` |
+| `GET /model` | the model being served: registry version, run id and name, model kind, input features |
+| `POST /model/reload` | re-resolves `@champion` and swaps it in; the old model keeps serving if the load fails. Needs header `X-Admin-Token` when `ADMIN_TOKEN` is set |
+| `GET /health` | liveness (always 200): `ok`, or `degraded` while no model is loaded |
+| `GET /ready` | 200 once a model is loaded, 503 before |
+| `GET /metrics` | Prometheus metrics |
+
+**Loading.** The alias is resolved to a concrete version and that version is loaded, so the
+version in every response (and in the log) is the one that produced the forecast. The API
+starts even if no champion exists yet: `/predict` returns 503 with the reason and retries the
+load every 10 s. After the retraining flow registers a new champion it calls
+`POST /model/reload`.
+
+**Input validation.** Every row needs the six features of the training pipeline (all of them,
+even if the champion uses only the HAR three, so the prediction log always has the full
+feature set for drift monitoring); `permno` and `as_of_date` are optional. Requests are
+rejected with 422 if a field is missing, unknown, non-numeric, NaN/inf or out of range
+(vols in decimals: `rv_m = 25` is read as 2,500% and rejected), or if the vol features are
+**internally inconsistent**. Since `rv_d`, `rv_w` and `rv_m` are built from the same squared
+daily returns, any real row satisfies
+
+$$rv_d \le \sqrt{5}\,rv_w,\quad rv_d \le \sqrt{22}\,rv_m,\quad rv_w \le \sqrt{22/5}\,rv_m,\quad
+|ret_m| \le 22\,rv_m/\sqrt{252}$$
+
+(the last by Cauchy–Schwarz). A test checks that every row the feature pipeline produces
+passes these checks.
+
+**Prediction log.** After the response is sent, each forecast is written as one row of the
+`predictions` table in Postgres (created by the API if missing). A database outage never fails
+a prediction; it increments `volapi_prediction_log_failures_total` instead.
+
+| Column | |
+|---|---|
+| `id`, `request_id`, `created_at` | row id, one UUID per request (returned in the response), UTC timestamp |
+| `source` | sender, e.g. `frontend`, `simulator` |
+| `model_name`, `model_version`, `run_id` | the exact registry version that made the forecast |
+| `permno`, `as_of_date` | stock and day *t* (nullable); join to realized vol over *t+1…t+5* for performance monitoring |
+| `rv_d`, `rv_w`, `rv_m`, `mkt_rv_w`, `ret_m`, `log_volume_ratio` | inputs, for data drift |
+| `forecast_rv` | forecast annualized realized vol |
+
+**Metrics** on `/metrics` (all prefixed `volapi_`): `http_requests_total{method,route,status}`,
+`http_request_duration_seconds{method,route}`, `http_exceptions_total`,
+`predictions_total{model_version,source}`, `predict_batch_size`, `forecast_rv` (histogram of
+forecasts), `validation_errors_total`, `model_loaded`, `model_info{model_version,run_name}`,
+`model_reloads_total{outcome}`, `prediction_log_rows_total`, `prediction_log_failures_total`.
 
 ## Tests and linting
 
@@ -177,23 +251,34 @@ pytest -v
 | `test_features.py` | known input gives the expected features, target looks forward only, no look-ahead, inclusive point-in-time membership, purged split boundaries |
 | `test_models.py` | models beat the naive baseline, forecasts positive and in a sane range, higher recent vol raises the forecast |
 | `test_training_pipeline.py` | every model saves and reloads; a full run logs to MLflow and registers a loadable `@champion` |
+| `test_api.py` | API in process against a freshly trained champion: forecasts equal the registry model's, predictions logged, 422 on invalid or inconsistent input, 503 without a champion, hot reload, admin token, metrics, a database outage doesn't fail predictions |
+| `test_api_container.py` | integration test against the running containers (CI job `api-integration`): champion loaded, `/predict` works and rows land in Postgres, invalid input rejected, metrics exposed |
 
-Planned: drift detection test, and an integration test that starts the API container
-and sends it a request.
+`test_api_container.py` is skipped unless `VOLFORECAST_API_URL` is set. To run it locally:
+
+```bash
+docker compose up -d --build --wait
+python -m volforecast.train --synthetic && curl -X POST localhost:8000/model/reload
+export VOLFORECAST_API_URL=http://localhost:8000
+export VOLFORECAST_DATABASE_URL=postgresql+psycopg://volforecast:volforecast@localhost:5432/volforecast
+pytest -m integration -v
+```
+
+Planned: drift detection test.
 
 ## Tools
 
 | Tool | Role in this project | Status |
 |---|---|---|
 | **MLflow** | tracking server (SQLite backend, proxied artifact store) + model registry | done |
-| **Docker Compose** | `docker compose up` starts the whole stack locally | MLflow done, other services planned |
-| **GitHub Actions** | CI: ruff + pytest on every push and PR; CD: build images and push to GHCR on merge to main | CI done, CD planned |
+| **Docker Compose** | `docker compose up` starts the whole stack locally | MLflow, Postgres, API done; other services planned |
+| **GitHub Actions** | CI: ruff + pytest on every push and PR, plus an integration job that tests the API container; CD: build images and push to GHCR on merge to main | CI done, CD planned |
 | **Prefect** | runs the training pipeline as a flow and retrains when drift is detected | planned |
-| **FastAPI** | model API: loads `@champion` from the registry, `/predict`, `/metrics` | planned |
+| **FastAPI** | model API: loads `@champion` from the registry, validated `/predict`, `/metrics`, hot reload | done |
 | **Flask** | frontend form that calls the model API | planned |
 | **Traffic simulator** | replays unseen 2025 data, with a switch to inject drift | planned |
 | **Evidently** | data drift and model performance reports from logged predictions | planned |
-| **PostgreSQL** | stores logged predictions and Evidently metrics | planned |
+| **PostgreSQL** | stores logged predictions and Evidently metrics | prediction log done, Evidently metrics planned |
 | **Prometheus** | scrapes the API's `/metrics` (request count, latency, errors) | planned |
 | **Grafana** | dashboards and alerts, provisioned as code | planned |
 
