@@ -1,4 +1,4 @@
-"""Integration test against the running stack (API container + MLflow + Postgres).
+"""Integration test against the running stack (API + frontend containers, MLflow, Postgres).
 
 Skipped unless VOLFORECAST_API_URL is set. CI's `api-integration` job runs it after
 `docker compose up` and a synthetic training run; locally:
@@ -8,6 +8,7 @@ Skipped unless VOLFORECAST_API_URL is set. CI's `api-integration` job runs it af
     curl -X POST localhost:8000/model/reload
     export VOLFORECAST_API_URL=http://localhost:8000
     export VOLFORECAST_DATABASE_URL=postgresql+psycopg://volforecast:volforecast@localhost/volforecast
+    export VOLFORECAST_FRONTEND_URL=http://localhost:8080
     pytest -m integration -v
 """
 
@@ -22,6 +23,7 @@ from sqlalchemy import create_engine, text
 
 API_URL = os.getenv("VOLFORECAST_API_URL", "")
 DATABASE_URL = os.getenv("VOLFORECAST_DATABASE_URL", "")
+FRONTEND_URL = os.getenv("VOLFORECAST_FRONTEND_URL", "")
 
 pytestmark = [
     pytest.mark.integration,
@@ -94,3 +96,15 @@ def test_container_exposes_prometheus_metrics(api):
     text_ = api.get("/metrics").text
     assert 'volapi_http_requests_total{method="POST",route="/predict",status="200"}' in text_
     assert "volapi_model_loaded 1.0" in text_
+
+
+def test_frontend_container_gets_a_forecast_from_the_api(api):
+    if not FRONTEND_URL:
+        pytest.skip("VOLFORECAST_FRONTEND_URL not set")
+    form = {k: str(v) for k, v in ROW.items()}
+    with httpx.Client(base_url=FRONTEND_URL, timeout=30) as web:
+        page = web.get("/")
+        assert page.status_code == 200 and "Serving <strong>" in page.text
+        result = web.post("/", data=form)
+    assert result.status_code == 200, result.text
+    assert 'class="big">' in result.text and "Request id" in result.text
