@@ -254,7 +254,7 @@
     },
     {
       "id": 6,
-      "title": "Feature KS p-values",
+      "title": "Feature PSI scores",
       "type": "timeseries",
       "datasource": {
         "type": "prometheus",
