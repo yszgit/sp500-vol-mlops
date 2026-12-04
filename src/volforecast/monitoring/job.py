@@ -69,7 +69,7 @@ LAST_SUCCESS = Gauge("volmon_last_success_timestamp_seconds", "Last successful i
 
 
 def detect_drift(reference: pd.DataFrame, current: pd.DataFrame) -> tuple[float, bool, dict]:
-    """Use a fixed KS test (p < .05); flag dataset if >= half of six features drift."""
+    """Use PSI with threshold 0.2; flag drift when at least 4 of 6 features drift."""
     report = Report(
         metrics=[
             DataDriftPreset(
@@ -101,6 +101,9 @@ def mature_performance(current: pd.DataFrame, labels: pd.DataFrame) -> tuple[int
         return 0, {}
     dated["as_of_date"] = pd.to_datetime(dated["as_of_date"])
     watermark = dated["as_of_date"].max()
+    dated = dated.drop_duplicates(
+        subset=["permno", "as_of_date"], keep="first"
+    )
     joined = dated.merge(labels, on=["permno", "as_of_date"], validate="many_to_one")
     mature = joined.loc[
         (joined["target_end_date"] <= watermark)
