@@ -389,10 +389,10 @@ The worker reuses the API-owned `predictions` table, creates `monitoring_runs` a
 `monitoring_feature_drift` with SQLAlchemy, and writes a snapshot every 60 seconds.
 It reads the latest model version/run for the configured source and compares the last
 1,000 rows (minimum 100) with a reproducible sample of up to 5,000 rows from the original
-2020–2023 training split. Evidently applies a two-sample KS test per feature at p < 0.05;
-at least half the six features must drift for the dataset flag. These are demo defaults,
-not calibrated production thresholds. The reference remains the original training period
-after retraining; updating it per champion requires agreement with the training owner.
+2020–2023 training split. Evidently applies the Population Stability Index (PSI) with a threshold
+of 0.2 per feature. At least 4 of the 6 features must drift to trigger
+the dataset drift flag. These are demo defaults, not calibrated production thresholds. 
+The reference remains the original training period after retraining; updating it per champion requires agreement with the training owner.
 
 For performance, the larger 10,000-row window is joined on `permno, as_of_date`.
 The latest observed replay date is the watermark: only labels whose
@@ -400,6 +400,8 @@ The latest observed replay date is the watermark: only labels whose
 reuse the training evaluation function. Missing/immature labels and undefined R² remain
 unavailable rather than being reported as zero. This is a historical replay, not a live
 market-data ingestion service.
+Duplicate predictions for the same stock and date are removed,
+keeping only the latest prediction for performance evaluation.
 
 Prometheus scrapes `api:8000/metrics` and `monitoring:9101/metrics`.
 Grafana provisions its source, dashboard, and drift alert from
