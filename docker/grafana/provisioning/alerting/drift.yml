@@ -1,0 +1,51 @@
+apiVersion: 1
+groups:
+  - orgId: 1
+    name: Volatility drift
+    folder: Volatility
+    interval: 30s
+    rules:
+      - uid: vol-drift
+        title: Model input drift
+        condition: B
+        data:
+          - refId: A
+            relativeTimeRange: {from: 120, to: 0}
+            datasourceUid: vol-prometheus
+            model:
+              refId: A
+              instant: true
+              expr: 'volmon_drift_detected and on() (volmon_job_success == 1)'
+          - refId: B
+            relativeTimeRange: {from: 0, to: 0}
+            datasourceUid: __expr__
+            model:
+              refId: B
+              type: classic_conditions
+              datasource: {type: __expr__, uid: __expr__}
+              conditions:
+                - evaluator: {type: gt, params: [0.5]}
+                  operator: {type: and}
+                  query: {params: [A]}
+                  reducer: {type: last, params: []}
+                  type: query
+        noDataState: OK
+        execErrState: Error
+        for: 1m
+        annotations:
+          summary: At least half of model input features have drifted.
+        labels:
+          component: monitoring
+          action: retrain
+        notification_settings:
+          receiver: Retraining webhook
+contactPoints:
+  - orgId: 1
+    name: Retraining webhook
+    receivers:
+      - uid: vol-retrain
+        type: webhook
+        disableResolveMessage: true
+        settings:
+          url: $RETRAIN_WEBHOOK_URL
+          httpMethod: POST
