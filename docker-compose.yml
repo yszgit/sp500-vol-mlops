@@ -7,7 +7,7 @@
 #   Postgres  localhost:5432 (prediction log)
 #
 # Still to be added (one feature branch each, see README "Team & task split"):
-#   traffic-simulator, prefect
+#   traffic-simulator
 # Monitoring: docker compose --profile monitoring up -d --build
 name: sp500-vol
 
@@ -80,6 +80,27 @@ services:
     ports:
       - "8080:8080"
     depends_on:
+      api:
+        condition: service_healthy
+    restart: unless-stopped
+
+  # Training orchestration and drift webhook
+  prefect:
+    build:
+      context: .
+      dockerfile: docker/prefect/Dockerfile
+    image: sp500-vol/prefect:local
+    environment:
+      MLFLOW_TRACKING_URI: http://mlflow:5000
+      MLFLOW_MODEL_NAME: ${MLFLOW_MODEL_NAME:-sp500-vol-forecaster}
+      MLFLOW_EXPERIMENT_NAME: ${MLFLOW_EXPERIMENT_NAME:-sp500-volatility}
+      API_URL: http://api:8000
+      ADMIN_TOKEN: ${ADMIN_TOKEN:-}
+    ports:
+      - "127.0.0.1:4200:4200"
+    depends_on:
+      mlflow:
+        condition: service_healthy
       api:
         condition: service_healthy
     restart: unless-stopped

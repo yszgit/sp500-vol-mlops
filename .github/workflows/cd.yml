@@ -61,6 +61,10 @@ jobs:
             context: .
             dockerfile: docker/monitoring/Dockerfile
             smoke: python -m volforecast.monitoring.job --help
+          - name: prefect
+            context: .
+            dockerfile: docker/prefect/Dockerfile
+            smoke: python -c "from volforecast.webhook import app; print(app.title)"
     steps:
       - uses: actions/checkout@v5
 
@@ -141,8 +145,8 @@ jobs:
 
       - name: Pull and start the stack from GHCR
         run: |
-          $COMPOSE pull mlflow postgres api frontend
-          $COMPOSE up -d --no-build --wait mlflow postgres api frontend
+          $COMPOSE pull mlflow postgres api frontend prefect
+          $COMPOSE up -d --no-build --wait mlflow postgres api frontend prefect
 
       - uses: actions/setup-python@v6
         with:
