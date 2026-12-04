@@ -81,3 +81,24 @@ def test_monitoring_writes_database_metrics():
         features = conn.execute(select(feature_drift)).all()
         assert len(features) == len(config.ALL_FEATURES)
         assert all(row.drifted == 1 for row in features)
+
+
+def test_performance_deduplicates_predictions():
+    current = pd.DataFrame(
+        {
+            "permno": [1, 1, 1],
+            "as_of_date": ["2025-01-02", "2025-01-02", "2025-01-10"],
+            "forecast_rv": [0.2, 0.8, 0.9],
+        }
+    )
+    labels = pd.DataFrame(
+        {
+            "permno": [1],
+            "as_of_date": pd.to_datetime(["2025-01-02"]),
+            "target_end_date": pd.to_datetime(["2025-01-09"]),
+            config.TARGET: [0.2],
+        }
+    )
+    count, metrics = mature_performance(current, labels)
+    assert count == 1
+    assert metrics["rmse"] == 0
