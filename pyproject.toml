@@ -23,7 +23,11 @@ dev = [
     "ruff>=0.6",
     "httpx>=0.27",  # FastAPI TestClient
     "pyyaml>=6",  # tests/test_cd.py reads the workflow and compose files
-    "volforecast[api,frontend,monitoring,orchestration]",
+    "volforecast[api,frontend,monitoring,orchestration,simulator]",
+]
+# Traffic simulator: replays historical observations through the API
+simulator = [
+    "httpx>=0.27",
 ]
 # Model API (FastAPI): serves @champion, logs predictions to Postgres
 api = [

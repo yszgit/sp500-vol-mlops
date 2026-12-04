@@ -27,3 +27,7 @@ services:
   prefect:
     image: ghcr.io/yszgit/sp500-vol-prefect:${IMAGE_TAG:-latest}
     pull_policy: always
+
+  simulator:
+    image: ghcr.io/yszgit/sp500-vol-simulator:${IMAGE_TAG:-latest}
+    pull_policy: always
