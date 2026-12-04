@@ -33,7 +33,7 @@ groups:
         execErrState: Error
         for: 1m
         annotations:
-          summary: At least half of model input features have drifted.
+          summary: At least 4 of 6 model input features have drifted.
         labels:
           component: monitoring
           action: retrain
