@@ -47,12 +47,8 @@ def test_reload_model(monkeypatch):
 def test_training_flow(monkeypatch):
     calls = []
 
-    monkeypatch.setattr(
-        flow, "train_model", lambda: calls.append("train")
-    )
-    monkeypatch.setattr(
-        flow, "reload_model", lambda: calls.append("reload")
-    )
+    monkeypatch.setattr(flow, "train_model", lambda: calls.append("train"))
+    monkeypatch.setattr(flow, "reload_model", lambda: calls.append("reload"))
 
     flow.training_flow.fn()
 
@@ -61,9 +57,7 @@ def test_training_flow(monkeypatch):
 
 # Prevent deployment if training fails
 def test_training_failure(monkeypatch):
-    mock_train = Mock(
-        side_effect=subprocess.CalledProcessError(1, "train")
-    )
+    mock_train = Mock(side_effect=subprocess.CalledProcessError(1, "train"))
     mock_reload = Mock()
 
     monkeypatch.setattr(flow, "train_model", mock_train)

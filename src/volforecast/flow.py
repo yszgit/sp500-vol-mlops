@@ -15,10 +15,7 @@ ADMIN_TOKEN = os.getenv("ADMIN_TOKEN", "")
 # Execute the existing training pipeline
 @task(log_prints=True)
 def train_model():
-    subprocess.run(
-        [sys.executable, "-m", "volforecast.train", "--synthetic"],
-        check=True
-    )
+    subprocess.run([sys.executable, "-m", "volforecast.train", "--synthetic"], check=True)
 
 
 # Reload the newly registered champion
@@ -26,11 +23,7 @@ def train_model():
 def reload_model():
     headers = {"X-Admin-Token": ADMIN_TOKEN} if ADMIN_TOKEN else {}
 
-    response = requests.post(
-        f"{API_URL}/model/reload",
-        headers=headers,
-        timeout=60
-    )
+    response = requests.post(f"{API_URL}/model/reload", headers=headers, timeout=60)
 
     response.raise_for_status()
     return response.json()

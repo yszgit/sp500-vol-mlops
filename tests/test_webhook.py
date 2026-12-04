@@ -40,9 +40,7 @@ def test_training_already_running(monkeypatch):
         response = client.post("/drift-webhook")
 
         assert response.status_code == 200
-        assert response.json() == {
-            "status": "training_already_running"
-        }
+        assert response.json() == {"status": "training_already_running"}
         mock_training.assert_not_called()
 
     finally:
@@ -51,9 +49,7 @@ def test_training_already_running(monkeypatch):
 
 # Release the lock even if training fails
 def test_training_failure_releases_lock(monkeypatch):
-    mock_training = Mock(
-        side_effect=RuntimeError("Training failed")
-    )
+    mock_training = Mock(side_effect=RuntimeError("Training failed"))
     monkeypatch.setattr(webhook, "training_flow", mock_training)
 
     webhook.training_lock.acquire()
