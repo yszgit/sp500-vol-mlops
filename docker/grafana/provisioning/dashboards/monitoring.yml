@@ -1,0 +1,7 @@
+apiVersion: 1
+providers:
+  - name: Volatility monitoring
+    folder: Volatility
+    type: file
+    options:
+      path: /var/lib/grafana/dashboards
