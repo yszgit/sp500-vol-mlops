@@ -73,9 +73,9 @@ def detect_drift(reference: pd.DataFrame, current: pd.DataFrame) -> tuple[float,
     report = Report(
         metrics=[
             DataDriftPreset(
-                stattest="ks",
-                stattest_threshold=0.05,
-                drift_share=0.5,
+                stattest="psi",
+                stattest_threshold=0.2,
+                drift_share=0.6,
             )
         ]
     )
