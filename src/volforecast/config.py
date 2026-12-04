@@ -46,3 +46,12 @@ CHAMPION_ALIAS = "champion"
 
 # --- Data -----------------------------------------------------------------------------
 DATA_PATH = os.getenv("DATA_PATH", "data/raw/sp500_panel.parquet")
+
+# --- Serving --------------------------------------------------------------------------
+# SQLAlchemy URL of the prediction log, e.g. postgresql+psycopg://user:pw@postgres:5432/db.
+# Empty disables logging (the API still serves forecasts).
+DATABASE_URL = os.getenv("DATABASE_URL", "")
+# Base URL of the model API, used by the frontend (and the traffic simulator)
+API_URL = os.getenv("API_URL", "http://localhost:8000")
+# Max rows per /predict call: enough for a day's cross-section of the index
+MAX_BATCH = 1_000

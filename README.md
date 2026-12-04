@@ -1,6 +1,7 @@
 # S&P 500 Volatility Forecasting: an end-to-end MLOps system
 
 [![CI](https://github.com/yszgit/sp500-vol-mlops/actions/workflows/ci.yml/badge.svg)](https://github.com/yszgit/sp500-vol-mlops/actions/workflows/ci.yml)
+[![CD](https://github.com/yszgit/sp500-vol-mlops/actions/workflows/cd.yml/badge.svg)](https://github.com/yszgit/sp500-vol-mlops/actions/workflows/cd.yml)
 
 INSY 684 group project (McGill, Fall 2026). The focus is MLOps: a reproducible training
 pipeline, experiment tracking, a model registry, containerized serving, monitoring and CI/CD.
@@ -53,7 +54,7 @@ flowchart LR
     end
 
     subgraph SERVE["Serving"]
-        API["Model API, FastAPI<br/>/predict, /metrics"]
+        API["Model API, FastAPI<br/>/predict, /model, /metrics"]
         FE["Frontend, Flask"]
     end
 
@@ -61,7 +62,7 @@ flowchart LR
     SIM["Traffic simulator<br/>with drift switch"]
 
     subgraph MON["Monitoring"]
-        PG[("PostgreSQL<br/>predictions + drift metrics")]
+        PG[("PostgreSQL<br/>prediction log + drift metrics")]
         EVI["Evidently job"]
         PROM["Prometheus"]
         GRAF["Grafana<br/>dashboards + alerts"]
@@ -69,7 +70,7 @@ flowchart LR
 
     subgraph GH["GitHub"]
         CI["Actions CI<br/>ruff + pytest"]
-        CD["Actions CD<br/>build images"]
+        CD["Actions CD<br/>build, smoke test, push images"]
         GHCR[("GHCR")]
     end
 
@@ -87,10 +88,11 @@ flowchart LR
     PROM --> GRAF
     PG --> GRAF
     GRAF -.->|drift alert triggers retraining| VALID
+    REG -.->|POST /model/reload after retraining| API
     CI -->|on merge to main| CD --> GHCR
 
     classDef planned stroke-dasharray: 6 4
-    class API,FE,SIM,PG,EVI,PROM,GRAF,CD,GHCR planned
+    class SIM,EVI,PROM,GRAF planned
 ```
 
 ## Repository layout
@@ -103,11 +105,22 @@ flowchart LR
 │   ├── validation.py        data validation checks
 │   ├── features.py          HAR features, forward target, purged splits
 │   ├── models.py            model zoo, metrics, MLflow candidates
-│   └── train.py             training pipeline: MLflow tracking + registry
+│   ├── train.py             training pipeline: MLflow tracking + registry
+│   └── api/                 model API (FastAPI)
+│       ├── app.py           endpoints, request metrics, background prediction logging
+│       ├── schemas.py       request/response models and input validation
+│       ├── model_store.py   loads @champion from the registry, hot reload
+│       ├── prediction_log.py `predictions` table (Postgres) written on every forecast
+│       └── metrics.py       Prometheus metrics served on /metrics
+│   └── frontend/            Flask frontend: form -> POST /predict, explains the forecast
 ├── tests/                   pytest suite (runs in CI on synthetic data)
 ├── docker/mlflow/           MLflow tracking server image
-├── docker-compose.yml       local stack
-├── .github/workflows/ci.yml lint + tests on every push and PR
+├── docker/api/              model API image
+├── docker/frontend/         frontend image (Flask + gunicorn, no ML stack)
+├── docker-compose.yml       local stack: MLflow, Postgres, API, frontend
+├── docker-compose.ghcr.yml  override: run the stack from the images published to GHCR
+├── .github/workflows/ci.yml lint + tests on every push and PR, API container integration test
+├── .github/workflows/cd.yml build, smoke-test and publish the images to GHCR
 └── data/raw/                local data only (git-ignored)
 ```
 
@@ -130,7 +143,15 @@ cp .env.example .env          # Windows: copy .env.example .env
 ### 1. Start the stack
 
 ```bash
-docker compose up -d          # MLflow UI at http://localhost:5000
+docker compose up -d --build  # MLflow :5000, API :8000/docs, frontend http://localhost:8080
+```
+
+Or skip the local build and run the images that CD published from `main`
+(see [Continuous delivery](#continuous-delivery)):
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.ghcr.yml pull
+docker compose -f docker-compose.yml -f docker-compose.ghcr.yml up -d
 ```
 
 ### 2. Get the data
@@ -157,12 +178,81 @@ parameters, train/validation metrics and the fitted model. The best model on val
 QLIKE is registered as **`sp500-vol-forecaster`** with the alias **`@champion`**, but only
 if it beats the naive baseline. Its test-year (2025) metrics are logged to the same run.
 
+### 4. Serve forecasts
+
+The API container (started in step 1) loads `@champion` at startup. If you registered the
+champion after the stack came up, tell it to pick it up, then ask for a forecast:
+
+```bash
+curl -X POST http://localhost:8000/model/reload
+curl -X POST http://localhost:8000/predict -H "Content-Type: application/json" -d '{
+  "instances": [{"permno": 14593, "as_of_date": "2025-06-13", "rv_d": 0.18, "rv_w": 0.22,
+                 "rv_m": 0.25, "mkt_rv_w": 0.16, "ret_m": 0.03, "log_volume_ratio": 0.1}]}'
+```
+
+Interactive docs (try every endpoint from the browser): http://localhost:8000/docs.
+Or open the **frontend** at http://localhost:8080: pick an example (calm, typical,
+turbulent) or type the features, and it shows the forecast, the implied ±1σ move over the
+week, and how it compares with the naive baseline.
+
 ### Teardown
 
 ```bash
-docker compose down           # stop containers, keep MLflow data
-docker compose down -v        # also delete the MLflow database and artifacts
+docker compose down           # stop containers, keep MLflow data and the prediction log
+docker compose down -v        # also delete the MLflow database, artifacts and prediction log
 ```
+
+## Model API
+
+FastAPI service in `volforecast.api`, image `docker/api/Dockerfile`, port 8000.
+
+| Endpoint | What it does |
+|---|---|
+| `POST /predict` | forecasts for 1–1,000 feature rows; body `{"instances": [...], "source": "frontend"}` |
+| `GET /model` | the model being served: registry version, run id and name, model kind, input features |
+| `POST /model/reload` | re-resolves `@champion` and swaps it in; the old model keeps serving if the load fails. Needs header `X-Admin-Token` when `ADMIN_TOKEN` is set |
+| `GET /health` | liveness (always 200): `ok`, or `degraded` while no model is loaded |
+| `GET /ready` | 200 once a model is loaded, 503 before |
+| `GET /metrics` | Prometheus metrics |
+
+**Loading.** The alias is resolved to a concrete version and that version is loaded, so the
+version in every response (and in the log) is the one that produced the forecast. The API
+starts even if no champion exists yet: `/predict` returns 503 with the reason and retries the
+load every 10 s. After the retraining flow registers a new champion it calls
+`POST /model/reload`.
+
+**Input validation.** Every row needs the six features of the training pipeline (all of them,
+even if the champion uses only the HAR three, so the prediction log always has the full
+feature set for drift monitoring); `permno` and `as_of_date` are optional. Requests are
+rejected with 422 if a field is missing, unknown, non-numeric, NaN/inf or out of range
+(vols in decimals: `rv_m = 25` is read as 2,500% and rejected), or if the vol features are
+**internally inconsistent**. Since `rv_d`, `rv_w` and `rv_m` are built from the same squared
+daily returns, any real row satisfies
+
+$$rv_d \le \sqrt{5}\,rv_w,\quad rv_d \le \sqrt{22}\,rv_m,\quad rv_w \le \sqrt{22/5}\,rv_m,\quad
+|ret_m| \le 22\,rv_m/\sqrt{252}$$
+
+(the last by Cauchy–Schwarz). A test checks that every row the feature pipeline produces
+passes these checks.
+
+**Prediction log.** After the response is sent, each forecast is written as one row of the
+`predictions` table in Postgres (created by the API if missing). A database outage never fails
+a prediction; it increments `volapi_prediction_log_failures_total` instead.
+
+| Column | |
+|---|---|
+| `id`, `request_id`, `created_at` | row id, one UUID per request (returned in the response), UTC timestamp |
+| `source` | sender, e.g. `frontend`, `simulator` |
+| `model_name`, `model_version`, `run_id` | the exact registry version that made the forecast |
+| `permno`, `as_of_date` | stock and day *t* (nullable); join to realized vol over *t+1…t+5* for performance monitoring |
+| `rv_d`, `rv_w`, `rv_m`, `mkt_rv_w`, `ret_m`, `log_volume_ratio` | inputs, for data drift |
+| `forecast_rv` | forecast annualized realized vol |
+
+**Metrics** on `/metrics` (all prefixed `volapi_`): `http_requests_total{method,route,status}`,
+`http_request_duration_seconds{method,route}`, `http_exceptions_total`,
+`predictions_total{model_version,source}`, `predict_batch_size`, `forecast_rv` (histogram of
+forecasts), `validation_errors_total`, `model_loaded`, `model_info{model_version,run_name}`,
+`model_reloads_total{outcome}`, `prediction_log_rows_total`, `prediction_log_failures_total`.
 
 ## Tests and linting
 
@@ -177,23 +267,61 @@ pytest -v
 | `test_features.py` | known input gives the expected features, target looks forward only, no look-ahead, inclusive point-in-time membership, purged split boundaries |
 | `test_models.py` | models beat the naive baseline, forecasts positive and in a sane range, higher recent vol raises the forecast |
 | `test_training_pipeline.py` | every model saves and reloads; a full run logs to MLflow and registers a loadable `@champion` |
+| `test_api.py` | API in process against a freshly trained champion: forecasts equal the registry model's, predictions logged, 422 on invalid or inconsistent input, 503 without a champion, hot reload, admin token, metrics, a database outage doesn't fail predictions |
+| `test_frontend.py` | frontend in process against the real API: the form shows the served model and the API's forecast, bad input is reported on the form (both its own checks and the API's 422s), API down / no champion reported instead of crashing |
+| `test_cd.py` | every `docker/<name>/Dockerfile` is built and published by the CD workflow the same way compose builds it, and the GHCR override runs exactly those images |
+| `test_api_container.py` | integration test against the running containers (CI job `api-integration`): champion loaded, `/predict` works and rows land in Postgres, invalid input rejected, metrics exposed, the frontend container gets a forecast from the API container |
 
-Planned: drift detection test, and an integration test that starts the API container
-and sends it a request.
+`test_api_container.py` is skipped unless `VOLFORECAST_API_URL` is set. To run it locally:
+
+```bash
+docker compose up -d --build --wait
+python -m volforecast.train --synthetic && curl -X POST localhost:8000/model/reload
+export VOLFORECAST_API_URL=http://localhost:8000
+export VOLFORECAST_DATABASE_URL=postgresql+psycopg://volforecast:volforecast@localhost:5432/volforecast
+export VOLFORECAST_FRONTEND_URL=http://localhost:8080
+pytest -m integration -v
+```
+
+Planned: drift detection test.
+
+## Continuous delivery
+
+`.github/workflows/cd.yml` turns every merge into `main` into published Docker images on
+GitHub Container Registry:
+
+| Image | Built from |
+|---|---|
+| `ghcr.io/yszgit/sp500-vol-mlflow` | `docker/mlflow/Dockerfile` |
+| `ghcr.io/yszgit/sp500-vol-api` | `docker/api/Dockerfile` |
+| `ghcr.io/yszgit/sp500-vol-frontend` | `docker/frontend/Dockerfile` |
+
+1. **Pull request into `main`**: each image is built and smoke-tested (the container starts
+   and imports its app) but not pushed, so a broken Dockerfile shows up before the merge.
+2. **Merge into `main`** (which already passed CI under branch protection): the images are
+   built, smoke-tested and pushed, tagged `latest` and `sha-<7-char commit>`.
+3. **Verify**: a fresh runner starts the stack from the just-published images with
+   `docker-compose.ghcr.yml`, trains and registers a champion on synthetic data, reloads the
+   API and gets a forecast through the API and the frontend.
+
+To run a specific version, set `IMAGE_TAG`, e.g. `IMAGE_TAG=sha-0ef4324` before the
+`docker compose -f docker-compose.yml -f docker-compose.ghcr.yml` commands. If the packages
+are private, log in first with `docker login ghcr.io` (GitHub username + a personal access
+token with `read:packages`).
 
 ## Tools
 
 | Tool | Role in this project | Status |
 |---|---|---|
 | **MLflow** | tracking server (SQLite backend, proxied artifact store) + model registry | done |
-| **Docker Compose** | `docker compose up` starts the whole stack locally | MLflow done, other services planned |
-| **GitHub Actions** | CI: ruff + pytest on every push and PR; CD: build images and push to GHCR on merge to main | CI done, CD planned |
+| **Docker Compose** | `docker compose up` starts the whole stack locally | MLflow, Postgres, API, frontend done; other services planned |
+| **GitHub Actions** | CI: ruff + pytest on every push and PR, plus an integration job that tests the API container; CD: build, smoke-test and push images to GHCR on merge to main, then run the stack from them | done |
 | **Prefect** | runs the training pipeline as a flow and retrains when drift is detected | planned |
-| **FastAPI** | model API: loads `@champion` from the registry, `/predict`, `/metrics` | planned |
-| **Flask** | frontend form that calls the model API | planned |
+| **FastAPI** | model API: loads `@champion` from the registry, validated `/predict`, `/metrics`, hot reload | done |
+| **Flask** | frontend form that calls the model API | done |
 | **Traffic simulator** | replays unseen 2025 data, with a switch to inject drift | planned |
 | **Evidently** | data drift and model performance reports from logged predictions | planned |
-| **PostgreSQL** | stores logged predictions and Evidently metrics | planned |
+| **PostgreSQL** | stores logged predictions and Evidently metrics | prediction log done, Evidently metrics planned |
 | **Prometheus** | scrapes the API's `/metrics` (request count, latency, errors) | planned |
 | **Grafana** | dashboards and alerts, provisioned as code | planned |
 
@@ -205,18 +333,19 @@ PRs with real comments.
 | Member | Stage | Branches | Owns |
 |---|---|---|---|
 | Shaoze Ying ([@yszgit](https://github.com/yszgit)) | Training | `feature/mlflow-training`, `feature/cd-ghcr` | repo + CI setup, data ingestion, features, training pipeline, MLflow tracking and registry; CD workflow that publishes images to GHCR |
-| Francois Charbonneau ([@f-x-sys(https://github.com/f-x-sys)) | Orchestration & traffic | `feature/training-flow`, `feature/traffic-simulator` | Prefect training flow and drift-triggered retraining; traffic simulator that replays unseen 2025 data with a drift switch |
-| Team 2 | Serving | `feature/model-api`, `feature/frontend` | FastAPI model API (loads `@champion`, `/predict` with input validation, `/metrics`, logs predictions to Postgres), Flask frontend, API integration test |
+| Francois Charbonneau ([@f-x-sys](https://github.com/f-x-sys)) | Orchestration & traffic | `feature/training-flow`, `feature/traffic-simulator` | Prefect training flow and drift-triggered retraining; traffic simulator that replays unseen 2025 data with a drift switch |
+| Renkai Zhu ([@Kevin04Bill](https://github.com/Kevin04Bill)) | Serving | `feature/model-api`, `feature/frontend` | FastAPI model API (loads `@champion`, `/predict` with input validation, `/metrics`, logs predictions to Postgres), Flask frontend, API integration test |
 | Pengxin Wu ([@pengxin1020-lgtm](https://github.com/pengxin1020-lgtm)) | Monitoring | `feature/monitoring` | Postgres schema, Evidently drift/performance job, Prometheus, Grafana dashboards + alerts as code, drift-detection test, dashboard screenshots for this README |
 
-Hand-offs: Team 2 serves the model that the training pipeline registers, Team 3 monitors
-the predictions Team 2 logs, and Team 3's drift alert triggers Team 1's retraining flow.
+Hand-offs: Renkai's API serves the model that Shaoze's training pipeline registers, Pengxin
+monitors the predictions the API logs, and Pengxin's drift alert triggers Francois's retraining
+flow, which registers a new champion and calls `POST /model/reload`.
 
 ## Git workflow
 
 - `main` is protected: no direct pushes. Changes land through a pull request that needs
   **one approving review from a teammate who is not the author** and **green CI**
-  (`lint` and `test`).
+  (`lint`, `test` and `api-integration`).
 - One branch per change, named by type: `feature/<task>`, `fix/<bug>`, `docs/<topic>`.
 - Open a PR using the template: what changed, why, and how it was tested.
 - Reviews should contain real comments, not just a click on Approve.

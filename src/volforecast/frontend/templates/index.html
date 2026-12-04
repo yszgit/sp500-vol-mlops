@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>S&amp;P 500 volatility forecaster</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+</head>
+<body>
+<header>
+  <div class="wrap">
+    <h1>S&amp;P 500 volatility forecaster</h1>
+    <p class="sub">Next-week ({{ horizon }} trading days) annualized realized volatility for one stock.</p>
+  </div>
+</header>
+
+<main class="wrap">
+  {% if model %}
+  <p class="banner ok">
+    Serving <strong>{{ model.name }}</strong> v{{ model.version }}
+    (<code>{{ model.run_name or model.model_kind or "unknown" }}</code>, @{{ model.alias }})
+    &middot; uses {{ model.features | join(", ") }}
+  </p>
+  {% elif api_problem %}
+  <p class="banner warn">{{ api_problem }}</p>
+  {% endif %}
+
+  <div class="grid">
+    <form method="post" class="card" novalidate>
+      <h2>Inputs for trading day <em>t</em></h2>
+      <p class="hint">Volatilities are annualized decimals: <code>0.25</code> = 25%.</p>
+
+      <div class="presets">
+        <span>Examples:</span>
+        {% for name in presets %}
+        <button type="button" class="chip" data-preset="{{ name }}">{{ name | capitalize }}</button>
+        {% endfor %}
+      </div>
+
+      <div class="row two">
+        <label>Stock (CRSP permno) <span class="opt">optional</span>
+          <input name="permno" inputmode="numeric" value="{{ values.get('permno', '') }}" placeholder="14593">
+          {% if field_errors.permno %}<span class="err">{{ field_errors.permno }}</span>{% endif %}
+        </label>
+        <label>As-of date <span class="opt">optional</span>
+          <input name="as_of_date" type="date" value="{{ values.get('as_of_date', '') }}">
+          {% if field_errors.as_of_date %}<span class="err">{{ field_errors.as_of_date }}</span>{% endif %}
+        </label>
+      </div>
+
+      {% for name, label, help in fields %}
+      <label class="{{ 'invalid' if field_errors.get(name) }}">{{ label }} <code>{{ name }}</code>
+        <input name="{{ name }}" inputmode="decimal" value="{{ values.get(name, '') }}" required>
+        <span class="help">{{ help }}</span>
+        {% if field_errors.get(name) %}<span class="err">{{ field_errors[name] }}</span>{% endif %}
+      </label>
+      {% endfor %}
+
+      {% for msg in general_errors %}<p class="banner warn">{{ msg }}</p>{% endfor %}
+
+      <button type="submit" class="primary">Forecast volatility</button>
+    </form>
+
+    <section class="card result" aria-live="polite">
+      {% if result %}
+      <h2>Forecast</h2>
+      <p class="big">{{ "%.1f" | format(result.forecast_rv * 100) }}%</p>
+      <p class="caption">annualized realized volatility over the next {{ horizon }} trading days
+        {% if result.as_of_date %}after {{ result.as_of_date }}{% endif %}</p>
+      <dl>
+        <dt>Typical move over that week (&plusmn;1&sigma;)</dt>
+        <dd>&plusmn;{{ "%.1f" | format(result.weekly_move * 100) }}%</dd>
+        <dt>Naive baseline (trailing month, <code>rv_m</code>)</dt>
+        <dd>{{ "%.1f" | format(result.baseline_rv * 100) }}%</dd>
+        {% if result.baseline_rv > 0 %}
+        <dt>Model vs. baseline</dt>
+        <dd class="{{ 'up' if result.vs_baseline > 0 else 'down' }}">
+          {{ "%+.1f" | format(result.vs_baseline * 100) }}%
+          {{ "higher: the model expects volatility to rise" if result.vs_baseline > 0.005
+             else ("lower: the model expects volatility to calm down" if result.vs_baseline < -0.005
+             else "about the same") }}
+        </dd>
+        {% endif %}
+        <dt>Model</dt>
+        <dd>{{ result.model.name }} v{{ result.model.version }} ({{ result.model.run_name or result.model.model_kind }})</dd>
+        <dt>Request id</dt>
+        <dd><code>{{ result.request_id }}</code></dd>
+      </dl>
+      {% else %}
+      <h2>How it works</h2>
+      <p>Volatility clusters: turbulent weeks tend to follow turbulent weeks. The model combines
+        the stock's daily, weekly and monthly realized volatility (HAR-RV), market-wide
+        volatility, the past month's return and abnormal volume.</p>
+      <p>Fill in the inputs, or start from an example, and press <em>Forecast volatility</em>.
+        The result is compared with the naive forecast that next week looks like the past month.</p>
+      {% endif %}
+    </section>
+  </div>
+</main>
+
+<script>
+  const presets = {{ presets | tojson }};
+  document.querySelectorAll("[data-preset]").forEach((button) => {
+    button.addEventListener("click", () => {
+      for (const [name, value] of Object.entries(presets[button.dataset.preset])) {
+        document.querySelector(`input[name="${name}"]`).value = value;
+      }
+    });
+  });
+</script>
+</body>
+</html>
