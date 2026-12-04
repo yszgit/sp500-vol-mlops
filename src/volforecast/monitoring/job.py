@@ -101,9 +101,7 @@ def mature_performance(current: pd.DataFrame, labels: pd.DataFrame) -> tuple[int
         return 0, {}
     dated["as_of_date"] = pd.to_datetime(dated["as_of_date"])
     watermark = dated["as_of_date"].max()
-    dated = dated.drop_duplicates(
-        subset=["permno", "as_of_date"], keep="first"
-    )
+    dated = dated.drop_duplicates(subset=["permno", "as_of_date"], keep="first")
     joined = dated.merge(labels, on=["permno", "as_of_date"], validate="many_to_one")
     mature = joined.loc[
         (joined["target_end_date"] <= watermark)
