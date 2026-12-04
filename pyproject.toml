@@ -23,7 +23,7 @@ dev = [
     "ruff>=0.6",
     "httpx>=0.27",  # FastAPI TestClient
     "pyyaml>=6",  # tests/test_cd.py reads the workflow and compose files
-    "volforecast[api,frontend]",
+    "volforecast[api,frontend,orchestration]",
 ]
 # Model API (FastAPI): serves @champion, logs predictions to Postgres
 api = [
@@ -32,6 +32,13 @@ api = [
     "prometheus-client>=0.20",
     "sqlalchemy>=2.0",
     "psycopg[binary]>=3.2",
+]
+# Training orchestration and drift webhook
+orchestration = [
+    "prefect>=3.9,<4",
+    "requests>=2.32",
+    "fastapi>=0.115",
+    "uvicorn[standard]>=0.30",
 ]
 # Frontend (Flask): form that calls the model API. docker/frontend/Dockerfile mirrors this list.
 frontend = [
