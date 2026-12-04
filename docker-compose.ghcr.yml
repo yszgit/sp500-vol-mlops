@@ -19,3 +19,7 @@ services:
   frontend:
     image: ghcr.io/yszgit/sp500-vol-frontend:${IMAGE_TAG:-latest}
     pull_policy: always
+
+  monitoring:
+    image: ghcr.io/yszgit/sp500-vol-monitoring:${IMAGE_TAG:-latest}
+    pull_policy: always

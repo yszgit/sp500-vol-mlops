@@ -84,15 +84,15 @@ flowchart LR
     SIM -->|unseen or drifted requests| API
     API -->|log predictions| PG
     PG --> EVI -->|drift + performance metrics| PG
-    PROM -->|scrape /metrics| API
+    API -->|/metrics| PROM
     PROM --> GRAF
-    PG --> GRAF
+    EVI --> PROM
     GRAF -.->|drift alert triggers retraining| VALID
     REG -.->|POST /model/reload after retraining| API
     CI -->|on merge to main| CD --> GHCR
 
     classDef planned stroke-dasharray: 6 4
-    class SIM,EVI,PROM,GRAF planned
+    class SIM planned
 ```
 
 ## Repository layout
@@ -283,7 +283,7 @@ export VOLFORECAST_FRONTEND_URL=http://localhost:8080
 pytest -m integration -v
 ```
 
-Planned: drift detection test.
+`test_monitoring.py` checks identical vs shifted feature distributions, delayed target availability, and database metric writes.
 
 ## Continuous delivery
 
@@ -320,10 +320,10 @@ token with `read:packages`).
 | **FastAPI** | model API: loads `@champion` from the registry, validated `/predict`, `/metrics`, hot reload | done |
 | **Flask** | frontend form that calls the model API | done |
 | **Traffic simulator** | replays unseen 2025 data, with a switch to inject drift | planned |
-| **Evidently** | data drift and model performance reports from logged predictions | planned |
-| **PostgreSQL** | stores logged predictions and Evidently metrics | prediction log done, Evidently metrics planned |
-| **Prometheus** | scrapes the API's `/metrics` (request count, latency, errors) | planned |
-| **Grafana** | dashboards and alerts, provisioned as code | planned |
+| **Evidently** | periodic drift and delayed-label performance metrics | implemented; Docker integration pending |
+| **PostgreSQL** | stores logged predictions and Evidently metrics | implemented |
+| **Prometheus** | scrapes API and monitoring worker | implemented |
+| **Grafana** | dashboards and alerts, provisioned as code | implemented; webhook integration pending |
 
 ## Team & task split
 
@@ -362,7 +362,68 @@ git push -u origin feature/<your-task>     # then open a PR on GitHub
 
 ## Monitoring dashboards
 
-Screenshots of the Grafana dashboard under normal traffic and after drift is injected
-will go here once monitoring is in place.
+### Start monitoring
 
-Once the next five trading days have passed and realized volatility is available, we plan to match each forecast to the actual value for the same stock and forecast window. We will track forecast errors over time to see whether model performance is deteriorating.
+Monitoring is an opt-in Compose profile, so the existing API CI and normal serving stack
+remain unchanged. From the repository root:
+
+```bash
+pip install -e ".[dev]"
+docker compose --profile monitoring up -d --build
+```
+
+Use the same raw panel as training (`data/raw/sp500_panel.parquet`).
+For a synthetic demo instead, set `MONITOR_SYNTHETIC=true` in your local `.env`,
+then train and run the simulator using the same synthetic data. The default source is
+`simulator`; if the simulator uses a different source label, set `MONITOR_SOURCE` accordingly.
+
+- Grafana: http://localhost:3000 (local admin / admin unless changed in `.env`).
+  Open **Volatility / S&P 500 Volatility — Monitoring**.
+- Prometheus: http://localhost:9090; check **Status > Targets** for both scrape targets.
+- Monitor logs: `docker compose logs -f monitoring`.
+- Run one monitoring iteration: `docker compose --profile monitoring run --rm monitoring python -m volforecast.monitoring.job --once`.
+
+### How the monitoring works
+
+The worker reuses the API-owned `predictions` table, creates `monitoring_runs` and
+`monitoring_feature_drift` with SQLAlchemy, and writes a snapshot every 60 seconds.
+It reads the latest model version/run for the configured source and compares the last
+1,000 rows (minimum 100) with a reproducible sample of up to 5,000 rows from the original
+2020–2023 training split. Evidently applies a two-sample KS test per feature at p < 0.05;
+at least half the six features must drift for the dataset flag. These are demo defaults,
+not calibrated production thresholds. The reference remains the original training period
+after retraining; updating it per champion requires agreement with the training owner.
+
+For performance, the larger 10,000-row window is joined on `permno, as_of_date`.
+The latest observed replay date is the watermark: only labels whose
+`target_end_date` is on/before that date are evaluated. QLIKE, RMSE, MAE, and R²
+reuse the training evaluation function. Missing/immature labels and undefined R² remain
+unavailable rather than being reported as zero. This is a historical replay, not a live
+market-data ingestion service.
+
+Prometheus scrapes `api:8000/metrics` and `monitoring:9101/metrics`.
+Grafana provisions its source, dashboard, and drift alert from
+`docker/grafana/provisioning/`. The alert fires if a successful monitoring job reports
+drift for one minute. Insufficient data is not treated as normal data.
+
+### Retraining hand-off
+
+Set `RETRAIN_WEBHOOK_URL` to the actual receiver agreed with the orchestration owner.
+The default in `.env.example` is a placeholder, not a working Prefect endpoint.
+Grafana sends its standard JSON webhook POST for firing alerts; the receiver must
+validate the alert, deduplicate repeated notifications, and start the Prefect flow.
+The existing flow owns model registration and API reload. Until that receiver exists,
+the alert can be inspected in Grafana but automatic retraining is not verified.
+
+### Demo and screenshots
+
+1. Train/register the champion and reload the API as described above.
+2. Run the teammate's simulator in normal mode; wait for at least 100 predictions and
+   two monitoring iterations. Capture the dashboard and note the real outcome (natural
+   2025 drift is possible).
+3. Enable the simulator's drift switch; wait until the shifted data replaces the drift
+   window and the alert has fired. Capture the dashboard and alert.
+4. Continue replay across at least five trading days for performance labels to mature.
+5. Add the actual screenshots here, under a `docs/` folder. Do not commit licensed data.
+
+Tests: `pytest tests/test_monitoring.py tests/test_cd.py -v`.
