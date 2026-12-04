@@ -57,6 +57,10 @@ jobs:
             context: .
             dockerfile: docker/frontend/Dockerfile
             smoke: python -c "from volforecast.frontend.app import create_app; create_app()"
+          - name: monitoring
+            context: .
+            dockerfile: docker/monitoring/Dockerfile
+            smoke: python -m volforecast.monitoring.job --help
     steps:
       - uses: actions/checkout@v5
 
