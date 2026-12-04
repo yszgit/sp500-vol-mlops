@@ -1,0 +1,661 @@
+{
+  "uid": "vol-monitoring",
+  "title": "S&P 500 Volatility \u2014 Monitoring",
+  "schemaVersion": 39,
+  "version": 1,
+  "refresh": "15s",
+  "time": {
+    "from": "now-30m",
+    "to": "now"
+  },
+  "panels": [
+    {
+      "id": 1,
+      "title": "Dataset drift flag",
+      "type": "stat",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "vol-prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 6,
+        "h": 4
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "volmon_drift_detected",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "vol-prometheus"
+          },
+          "instant": true,
+          "range": false,
+          "legendFormat": "{{feature}}{{metric}}{{job}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "mappings": [
+            {
+              "type": "value",
+              "options": {
+                "0": {
+                  "text": "NORMAL",
+                  "color": "green"
+                },
+                "1": {
+                  "text": "DRIFT",
+                  "color": "red"
+                }
+              }
+            }
+          ],
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "value": null,
+                "color": "green"
+              },
+              {
+                "value": 1,
+                "color": "red"
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none"
+      }
+    },
+    {
+      "id": 2,
+      "title": "Drifted feature share",
+      "type": "stat",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "vol-prometheus"
+      },
+      "gridPos": {
+        "x": 6,
+        "y": 0,
+        "w": 6,
+        "h": 4
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "volmon_drift_share",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "vol-prometheus"
+          },
+          "instant": true,
+          "range": false,
+          "legendFormat": "{{feature}}{{metric}}{{job}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit"
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none"
+      }
+    },
+    {
+      "id": 3,
+      "title": "Current prediction rows",
+      "type": "stat",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "vol-prometheus"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 0,
+        "w": 6,
+        "h": 4
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "volmon_sample_size",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "vol-prometheus"
+          },
+          "instant": true,
+          "range": false,
+          "legendFormat": "{{feature}}{{metric}}{{job}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none"
+      }
+    },
+    {
+      "id": 4,
+      "title": "Mature labeled rows",
+      "type": "stat",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "vol-prometheus"
+      },
+      "gridPos": {
+        "x": 18,
+        "y": 0,
+        "w": 6,
+        "h": 4
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "volmon_labeled_count",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "vol-prometheus"
+          },
+          "instant": true,
+          "range": false,
+          "legendFormat": "{{feature}}{{metric}}{{job}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none"
+      }
+    },
+    {
+      "id": 5,
+      "title": "Feature drift flags",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "vol-prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 4,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "volmon_feature_drift_detected",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "vol-prometheus"
+          },
+          "instant": false,
+          "range": true,
+          "legendFormat": "{{feature}}{{metric}}{{job}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none"
+        },
+        "overrides": []
+      },
+      "options": {}
+    },
+    {
+      "id": 6,
+      "title": "Feature KS p-values",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "vol-prometheus"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 4,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "volmon_feature_drift_score",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "vol-prometheus"
+          },
+          "instant": false,
+          "range": true,
+          "legendFormat": "{{feature}}{{metric}}{{job}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none"
+        },
+        "overrides": []
+      },
+      "options": {}
+    },
+    {
+      "id": 7,
+      "title": "QLIKE",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "vol-prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 12,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "volmon_performance{metric=\"qlike\"}",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "vol-prometheus"
+          },
+          "instant": false,
+          "range": true,
+          "legendFormat": "{{feature}}{{metric}}{{job}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none"
+        },
+        "overrides": []
+      },
+      "options": {}
+    },
+    {
+      "id": 8,
+      "title": "RMSE / MAE",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "vol-prometheus"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 12,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "volmon_performance{metric=~\"rmse|mae\"}",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "vol-prometheus"
+          },
+          "instant": false,
+          "range": true,
+          "legendFormat": "{{feature}}{{metric}}{{job}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none"
+        },
+        "overrides": []
+      },
+      "options": {}
+    },
+    {
+      "id": 9,
+      "title": "R\u00b2",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "vol-prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 20,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "volmon_performance{metric=\"r2\"}",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "vol-prometheus"
+          },
+          "instant": false,
+          "range": true,
+          "legendFormat": "{{feature}}{{metric}}{{job}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none"
+        },
+        "overrides": []
+      },
+      "options": {}
+    },
+    {
+      "id": 10,
+      "title": "Prediction throughput",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "vol-prometheus"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 20,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum(rate(volapi_predictions_total[5m]))",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "vol-prometheus"
+          },
+          "instant": false,
+          "range": true,
+          "legendFormat": "{{feature}}{{metric}}{{job}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ops"
+        },
+        "overrides": []
+      },
+      "options": {}
+    },
+    {
+      "id": 11,
+      "title": "API p95 latency",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "vol-prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 28,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "histogram_quantile(0.95, sum by (le) (rate(volapi_http_request_duration_seconds_bucket{route=\"/predict\"}[5m])))",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "vol-prometheus"
+          },
+          "instant": false,
+          "range": true,
+          "legendFormat": "{{feature}}{{metric}}{{job}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
+        },
+        "overrides": []
+      },
+      "options": {}
+    },
+    {
+      "id": 12,
+      "title": "Prediction HTTP 5xx rate",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "vol-prometheus"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 28,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum(rate(volapi_http_requests_total{route=\"/predict\",status=~\"5..\"}[5m])) or vector(0)",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "vol-prometheus"
+          },
+          "instant": false,
+          "range": true,
+          "legendFormat": "{{feature}}{{metric}}{{job}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ops"
+        },
+        "overrides": []
+      },
+      "options": {}
+    },
+    {
+      "id": 13,
+      "title": "Prediction log failures",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "vol-prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 36,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum(increase(volapi_prediction_log_failures_total[5m]))",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "vol-prometheus"
+          },
+          "instant": false,
+          "range": true,
+          "legendFormat": "{{feature}}{{metric}}{{job}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "options": {}
+    },
+    {
+      "id": 14,
+      "title": "API model loaded",
+      "type": "stat",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "vol-prometheus"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 36,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "volapi_model_loaded",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "vol-prometheus"
+          },
+          "instant": true,
+          "range": false,
+          "legendFormat": "{{feature}}{{metric}}{{job}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none"
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none"
+      }
+    },
+    {
+      "id": 15,
+      "title": "Monitoring job success",
+      "type": "stat",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "vol-prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 44,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "volmon_job_success",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "vol-prometheus"
+          },
+          "instant": true,
+          "range": false,
+          "legendFormat": "{{feature}}{{metric}}{{job}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none"
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none"
+      }
+    },
+    {
+      "id": 16,
+      "title": "Scrape health",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "vol-prometheus"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 44,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "up{job=~\"volforecast-.*\"}",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "vol-prometheus"
+          },
+          "instant": false,
+          "range": true,
+          "legendFormat": "{{feature}}{{metric}}{{job}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none"
+        },
+        "overrides": []
+      },
+      "options": {}
+    }
+  ]
+}
