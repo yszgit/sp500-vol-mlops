@@ -6,8 +6,7 @@
 #   API       http://localhost:8000/docs
 #   Postgres  localhost:5432 (prediction log)
 #
-# Still to be added (one feature branch each, see README "Team & task split"):
-#   prometheus, grafana, evidently, prefect
+# Monitoring: docker compose --profile monitoring up -d --build
 name: sp500-vol
 
 services:
@@ -98,6 +97,79 @@ services:
         condition: service_healthy
     restart: unless-stopped
 
+  # Training orchestration and drift webhook
+  prefect:
+    build:
+      context: .
+      dockerfile: docker/prefect/Dockerfile
+    image: sp500-vol/prefect:local
+    environment:
+      MLFLOW_TRACKING_URI: http://mlflow:5000
+      MLFLOW_MODEL_NAME: ${MLFLOW_MODEL_NAME:-sp500-vol-forecaster}
+      MLFLOW_EXPERIMENT_NAME: ${MLFLOW_EXPERIMENT_NAME:-sp500-volatility}
+      API_URL: http://api:8000
+      ADMIN_TOKEN: ${ADMIN_TOKEN:-}
+    ports:
+      - "127.0.0.1:4200:4200"
+    depends_on:
+      mlflow:
+        condition: service_healthy
+      api:
+        condition: service_healthy
+    restart: unless-stopped
+
+  monitoring:
+    profiles: ["monitoring"]
+    build:
+      context: .
+      dockerfile: docker/monitoring/Dockerfile
+    image: sp500-vol/monitoring:local
+    environment:
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-volforecast}:${POSTGRES_PASSWORD:-volforecast}@postgres:5432/${POSTGRES_DB:-volforecast}
+      DATA_PATH: /data/sp500_panel.parquet
+      MONITOR_SYNTHETIC: ${MONITOR_SYNTHETIC:-false}
+      MONITOR_SOURCE: ${MONITOR_SOURCE:-simulator}
+      MONITOR_WINDOW: ${MONITOR_WINDOW:-1000}
+      MONITOR_PERFORMANCE_WINDOW: ${MONITOR_PERFORMANCE_WINDOW:-10000}
+      MONITOR_MIN_ROWS: ${MONITOR_MIN_ROWS:-100}
+      MONITOR_INTERVAL_SECONDS: ${MONITOR_INTERVAL_SECONDS:-60}
+    volumes:
+      - ./data/raw:/data:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+      api:
+        condition: service_healthy
+    restart: unless-stopped
+
+  prometheus:
+    profiles: ["monitoring"]
+    image: prom/prometheus:v3.5.0
+    ports:
+      - "127.0.0.1:9090:9090"
+    volumes:
+      - ./docker/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus-data:/prometheus
+    restart: unless-stopped
+
+  grafana:
+    profiles: ["monitoring"]
+    image: grafana/grafana:12.1.0
+    ports:
+      - "127.0.0.1:3000:3000"
+    environment:
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-admin}
+      RETRAIN_WEBHOOK_URL: ${RETRAIN_WEBHOOK_URL:-http://prefect:4200/drift-webhook}
+    volumes:
+      - ./docker/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./docker/grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - grafana-data:/var/lib/grafana
+    depends_on:
+      - prometheus
+    restart: unless-stopped
+
 volumes:
+  prometheus-data:
+  grafana-data:
   mlflow-data:
   postgres-data:
