@@ -7,7 +7,7 @@
 #   Postgres  localhost:5432 (prediction log)
 #
 # Still to be added (one feature branch each, see README "Team & task split"):
-#   prometheus, grafana, evidently, traffic-simulator, prefect
+#   prometheus, grafana, evidently, prefect
 name: sp500-vol
 
 services:
@@ -29,6 +29,21 @@ services:
       retries: 10
       start_period: 20s
     restart: unless-stopped
+
+  simulator:
+    build:
+      context: .
+      dockerfile: docker/simulator/Dockerfile
+    image: sp500-vol/simulator:local
+    profiles:
+      - simulator
+    environment:
+      API_URL: http://api:8000
+    depends_on:
+      api:
+        condition: service_healthy
+    volumes:
+      - ./data/raw:/app/data/raw:ro
 
   # Prediction log written by the API, read by the monitoring jobs
   postgres:

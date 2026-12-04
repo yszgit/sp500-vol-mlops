@@ -57,6 +57,10 @@ jobs:
             context: .
             dockerfile: docker/frontend/Dockerfile
             smoke: python -c "from volforecast.frontend.app import create_app; create_app()"
+          - name: simulator
+            context: .
+            dockerfile: docker/simulator/Dockerfile
+            smoke: --help
     steps:
       - uses: actions/checkout@v5
 
@@ -137,7 +141,7 @@ jobs:
 
       - name: Pull and start the stack from GHCR
         run: |
-          $COMPOSE pull mlflow postgres api frontend
+          $COMPOSE pull mlflow postgres api frontend simulator
           $COMPOSE up -d --no-build --wait mlflow postgres api frontend
 
       - uses: actions/setup-python@v6
@@ -161,6 +165,12 @@ jobs:
             -d '{"instances": [{"rv_d": 0.18, "rv_w": 0.22, "rv_m": 0.25, "mkt_rv_w": 0.16,
                  "ret_m": 0.03, "log_volume_ratio": 0.1}], "source": "cd-verify"}'
           curl --fail-with-body -s http://localhost:8080/ | grep -q "Serving <strong>"
+
+      - name: Replay traffic through the published simulator
+        run: |
+          $COMPOSE run --rm --no-deps simulator --synthetic \
+            --start-date 2025-01-01 --end-date 2025-01-03 \
+            --interval 0
 
       - name: Container logs
         if: failure()

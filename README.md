@@ -92,7 +92,7 @@ flowchart LR
     CI -->|on merge to main| CD --> GHCR
 
     classDef planned stroke-dasharray: 6 4
-    class SIM,EVI,PROM,GRAF planned
+    class EVI,PROM,GRAF planned
 ```
 
 ## Repository layout
@@ -106,6 +106,7 @@ flowchart LR
 │   ├── features.py          HAR features, forward target, purged splits
 │   ├── models.py            model zoo, metrics, MLflow candidates
 │   ├── train.py             training pipeline: MLflow tracking + registry
+│   ├── simulator.py         replay test data through the API with optional drift
 │   └── api/                 model API (FastAPI)
 │       ├── app.py           endpoints, request metrics, background prediction logging
 │       ├── schemas.py       request/response models and input validation
@@ -117,7 +118,8 @@ flowchart LR
 ├── docker/mlflow/           MLflow tracking server image
 ├── docker/api/              model API image
 ├── docker/frontend/         frontend image (Flask + gunicorn, no ML stack)
-├── docker-compose.yml       local stack: MLflow, Postgres, API, frontend
+├── docker/simulator/        traffic simulator image
+├── docker-compose.yml       local stack: MLflow, Postgres, API, frontend, optional simulator
 ├── docker-compose.ghcr.yml  override: run the stack from the images published to GHCR
 ├── .github/workflows/ci.yml lint + tests on every push and PR, API container integration test
 ├── .github/workflows/cd.yml build, smoke-test and publish the images to GHCR
@@ -254,6 +256,73 @@ a prediction; it increments `volapi_prediction_log_failures_total` instead.
 forecasts), `validation_errors_total`, `model_loaded`, `model_info{model_version,run_name}`,
 `model_reloads_total{outcome}`, `prediction_log_rows_total`, `prediction_log_failures_total`.
 
+## Traffic simulator
+
+The simulator (`volforecast.simulator`) replays held-out 2025 observations
+through the model API in chronological order, one trading day at a time.
+It supports normal traffic and artificial feature drift.
+
+### Local execution
+
+With the API running and a champion model registered:
+
+```bash
+pip install -e ".[simulator]"
+
+# Normal traffic
+python -m volforecast.simulator --synthetic
+
+# Drifted traffic
+python -m volforecast.simulator --synthetic --drift
+```
+
+### Docker execution
+
+```bash
+# Normal traffic
+docker compose run --rm simulator --synthetic
+
+# Drifted traffic
+docker compose run --rm simulator --synthetic --drift
+```
+
+The simulator uses an optional Compose profile and runs on demand.
+It exits automatically after replaying the selected observations.
+
+### Example: normal traffic followed by drift
+
+```bash
+docker compose run --rm simulator --synthetic --start-date 2025-01-01 --end-date 2025-03-31
+docker compose run --rm simulator --synthetic --drift --start-date 2025-04-01 --end-date 2025-06-30
+```
+
+### Configuration
+
+| Argument | Description | Default |
+|---|---|---|
+| `--synthetic` | Use synthetic demo data | Disabled locally; enabled by Dockerfile CMD |
+| `--data-path` | Path to the real parquet dataset | Configured data path |
+| `--api-url` | Model API address | Configured API URL |
+| `--drift` | Enable artificial feature drift | Disabled |
+| `--drift-factor` | Feature multiplier | 2.0 |
+| `--interval` | Seconds between replayed trading days | 1.0 |
+| `--start-date` | First replay date (inclusive) | Start of test period |
+| `--end-date` | Last replay date (inclusive) | End of test period |
+
+### Implementation
+
+- Reuses the existing training data preparation pipeline.
+- Replays the held-out test split chronologically.
+- Respects the API's maximum batch size of 1,000 observations.
+- Preserves stock identifiers and observation dates.
+- Sends predictions through the API with `source="simulator"`.
+- Injects drift by scaling volatility and monthly return features,
+  while leaving `log_volume_ratio` unchanged.
+
+Artificial drift is intended to test input drift detection. The original
+outcome labels do not represent the artificially modified market conditions,
+so performance metrics on drifted observations must be interpreted with caution.
+
 ## Tests and linting
 
 ```bash
@@ -270,6 +339,7 @@ pytest -v
 | `test_api.py` | API in process against a freshly trained champion: forecasts equal the registry model's, predictions logged, 422 on invalid or inconsistent input, 503 without a champion, hot reload, admin token, metrics, a database outage doesn't fail predictions |
 | `test_frontend.py` | frontend in process against the real API: the form shows the served model and the API's forecast, bad input is reported on the form (both its own checks and the API's 422s), API down / no champion reported instead of crashing |
 | `test_cd.py` | every `docker/<name>/Dockerfile` is built and published by the CD workflow the same way compose builds it, and the GHCR override runs exactly those images |
+| `test_simulator.py` | test split and chronological ordering, drift injection, original data preservation, API payload structure, HTTP requests and errors, daily replay and maximum batch size |
 | `test_api_container.py` | integration test against the running containers (CI job `api-integration`): champion loaded, `/predict` works and rows land in Postgres, invalid input rejected, metrics exposed, the frontend container gets a forecast from the API container |
 
 `test_api_container.py` is skipped unless `VOLFORECAST_API_URL` is set. To run it locally:
@@ -295,14 +365,16 @@ GitHub Container Registry:
 | `ghcr.io/yszgit/sp500-vol-mlflow` | `docker/mlflow/Dockerfile` |
 | `ghcr.io/yszgit/sp500-vol-api` | `docker/api/Dockerfile` |
 | `ghcr.io/yszgit/sp500-vol-frontend` | `docker/frontend/Dockerfile` |
+| `ghcr.io/yszgit/sp500-vol-simulator` | `docker/simulator/Dockerfile` |
 
-1. **Pull request into `main`**: each image is built and smoke-tested (the container starts
-   and imports its app) but not pushed, so a broken Dockerfile shows up before the merge.
+1. **Pull request into `main`**: each image is built and smoke-tested (application
+   imports or CLI execution) but not pushed, so a broken Dockerfile shows up before the merge.
 2. **Merge into `main`** (which already passed CI under branch protection): the images are
    built, smoke-tested and pushed, tagged `latest` and `sha-<7-char commit>`.
 3. **Verify**: a fresh runner starts the stack from the just-published images with
    `docker-compose.ghcr.yml`, trains and registers a champion on synthetic data, reloads the
-   API and gets a forecast through the API and the frontend.
+   API, gets a forecast through the API and the frontend, and replays synthetic traffic
+   through the published simulator.
 
 To run a specific version, set `IMAGE_TAG`, e.g. `IMAGE_TAG=sha-0ef4324` before the
 `docker compose -f docker-compose.yml -f docker-compose.ghcr.yml` commands. If the packages
@@ -314,12 +386,12 @@ token with `read:packages`).
 | Tool | Role in this project | Status |
 |---|---|---|
 | **MLflow** | tracking server (SQLite backend, proxied artifact store) + model registry | done |
-| **Docker Compose** | `docker compose up` starts the whole stack locally | MLflow, Postgres, API, frontend done; other services planned |
+| **Docker Compose** | starts the core stack locally and supports optional services | MLflow, Postgres, API, frontend, simulator done; other services planned |
 | **GitHub Actions** | CI: ruff + pytest on every push and PR, plus an integration job that tests the API container; CD: build, smoke-test and push images to GHCR on merge to main, then run the stack from them | done |
 | **Prefect** | runs the training pipeline as a flow and retrains when drift is detected | planned |
 | **FastAPI** | model API: loads `@champion` from the registry, validated `/predict`, `/metrics`, hot reload | done |
 | **Flask** | frontend form that calls the model API | done |
-| **Traffic simulator** | replays unseen 2025 data, with a switch to inject drift | planned |
+| **Traffic simulator** | replays held-out 2025 data through the API, with configurable drift injection | done |
 | **Evidently** | data drift and model performance reports from logged predictions | planned |
 | **PostgreSQL** | stores logged predictions and Evidently metrics | prediction log done, Evidently metrics planned |
 | **Prometheus** | scrapes the API's `/metrics` (request count, latency, errors) | planned |
