@@ -391,10 +391,10 @@ token with `read:packages`).
 | **FastAPI** | model API: loads `@champion` from the registry, validated `/predict`, `/metrics`, hot reload | done |
 | **Flask** | frontend form that calls the model API | done |
 | **Traffic simulator** | replays held-out 2025 data through the API, with configurable drift injection | done |
-| **Evidently** | periodic drift and delayed-label performance metrics | implemented; Docker integration pending |
+| **Evidently** | periodic drift and delayed-label performance metrics | done |
 | **PostgreSQL** | stores logged predictions and Evidently metrics | implemented |
 | **Prometheus** | scrapes API and monitoring worker | implemented |
-| **Grafana** | dashboards and alerts, provisioned as code | implemented; webhook integration pending |
+| **Grafana** | dashboards and alerts, provisioned as code; the drift alert triggers retraining | done |
 
 ## Team & task split
 
@@ -481,12 +481,11 @@ drift for one minute. Insufficient data is not treated as normal data.
 
 ### Retraining hand-off
 
-Set `RETRAIN_WEBHOOK_URL` to the actual receiver agreed with the orchestration owner.
-The default in `.env.example` is a placeholder, not a working Prefect endpoint.
-Grafana sends its standard JSON webhook POST for firing alerts; the receiver must
-validate the alert, deduplicate repeated notifications, and start the Prefect flow.
-The existing flow owns model registration and API reload. Until that receiver exists,
-the alert can be inspected in Grafana but automatic retraining is not verified.
+`RETRAIN_WEBHOOK_URL` (default `http://prefect:4200/drift-webhook`) points the alert's
+contact point at the Prefect service. When the alert fires, Grafana POSTs its webhook, the
+receiver starts the training flow in the background (a second alert while it runs gets
+`training_already_running`), and the flow registers the new champion and calls
+`POST /model/reload`.
 
 ### Demo and screenshots
 
@@ -497,6 +496,24 @@ the alert can be inspected in Grafana but automatic retraining is not verified.
 3. Enable the simulator's drift switch; wait until the shifted data replaces the drift
    window and the alert has fired. Capture the dashboard and alert.
 4. Continue replay across at least five trading days for performance labels to mature.
-5. Add the actual screenshots here, under a `docs/` folder. Do not commit licensed data.
+
+End-to-end run on synthetic data (`MONITOR_SYNTHETIC=true`), champion v2 (`har_ols`):
+
+**Normal traffic.** The simulator replayed all 9,216 held-out 2025 rows. Only 1 of 6
+features crossed PSI 0.2, so the dataset flag stayed NORMAL; QLIKE, RMSE and MAE are
+computed on the matured labels.
+
+![Monitoring dashboard under normal traffic](docs/monitoring-normal.webp)
+
+**Drifted traffic.** 1,116 rows built from the simulator's drift-mode values (volatility
+features and `ret_m` scaled by 2) were sent to `/predict` with `source="simulator"`. Five of
+six features drifted (83%), the flag switched to DRIFT and QLIKE/RMSE rose.
+
+![Monitoring dashboard after drift is injected](docs/monitoring-drift.webp)
+
+Then, with no manual step: the alert went from Pending to Firing after one minute, Grafana
+called the Prefect webhook 30 s later, the flow retrained all candidates, registered
+`har_ols` as champion v3, and the API reloaded it (`/model` reported v3, and
+`volapi_model_reloads_total` went up by one).
 
 Tests: `pytest tests/test_monitoring.py tests/test_cd.py -v`.
