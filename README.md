@@ -41,7 +41,7 @@ flowchart LR
         PANEL[("Daily panel<br/>parquet, git-ignored")]
     end
 
-    subgraph TRAIN["Training pipeline (to run as a Prefect flow)"]
+    subgraph TRAIN["Training pipeline (Prefect flow)"]
         VALID["Validate data"]
         FEAT["HAR features + target"]
         FIT["Train candidates<br/>naive, HAR, Ridge, GBM"]
@@ -90,8 +90,6 @@ flowchart LR
     GRAF -.->|drift alert triggers retraining| VALID
     REG -.->|POST /model/reload after retraining| API
     CI -->|on merge to main| CD --> GHCR
-
-    classDef planned stroke-dasharray: 6 4
 ```
 
 ## Repository layout
@@ -105,7 +103,10 @@ flowchart LR
 │   ├── features.py          HAR features, forward target, purged splits
 │   ├── models.py            model zoo, metrics, MLflow candidates
 │   ├── train.py             training pipeline: MLflow tracking + registry
+│   ├── flow.py              Prefect flow: train, register, reload the API
+│   ├── webhook.py           receives the Grafana drift alert and starts the flow
 │   ├── simulator.py         replay test data through the API with optional drift
+│   ├── monitoring/job.py    Evidently drift + delayed-label performance worker
 │   └── api/                 model API (FastAPI)
 │       ├── app.py           endpoints, request metrics, background prediction logging
 │       ├── schemas.py       request/response models and input validation
@@ -118,7 +119,11 @@ flowchart LR
 ├── docker/api/              model API image
 ├── docker/frontend/         frontend image (Flask + gunicorn, no ML stack)
 ├── docker/simulator/        traffic simulator image
-├── docker-compose.yml       local stack: MLflow, Postgres, API, frontend, optional simulator
+├── docker/prefect/          Prefect server + training flow + drift webhook image
+├── docker/monitoring/       Evidently monitoring worker image
+├── docker/prometheus/       Prometheus scrape config
+├── docker/grafana/          Grafana datasource, dashboard and drift alert as code
+├── docker-compose.yml       local stack: MLflow, Postgres, API, frontend, Prefect; simulator and monitoring profiles
 ├── docker-compose.ghcr.yml  override: run the stack from the images published to GHCR
 ├── .github/workflows/ci.yml lint + tests on every push and PR, API container integration test
 ├── .github/workflows/cd.yml build, smoke-test and publish the images to GHCR
@@ -338,6 +343,9 @@ pytest -v
 | `test_api.py` | API in process against a freshly trained champion: forecasts equal the registry model's, predictions logged, 422 on invalid or inconsistent input, 503 without a champion, hot reload, admin token, metrics, a database outage doesn't fail predictions |
 | `test_frontend.py` | frontend in process against the real API: the form shows the served model and the API's forecast, bad input is reported on the form (both its own checks and the API's 422s), API down / no champion reported instead of crashing |
 | `test_cd.py` | every `docker/<name>/Dockerfile` is built and published by the CD workflow the same way compose builds it, and the GHCR override runs exactly those images |
+| `test_flow.py` | the Prefect flow trains, then reloads the API; a failed training run fails the flow; `TRAIN_SYNTHETIC` picks synthetic or real data |
+| `test_webhook.py` | the drift webhook starts training on an alert, answers `training_already_running` while a run is in progress, and releases the lock after a failed run |
+| `test_monitoring.py` | identical vs shifted feature distributions, delayed target availability, database metric writes |
 | `test_simulator.py` | test split and chronological ordering, drift injection, original data preservation, API payload structure, HTTP requests and errors, daily replay and maximum batch size |
 | `test_api_container.py` | integration test against the running containers (CI job `api-integration`): champion loaded, `/predict` works and rows land in Postgres, invalid input rejected, metrics exposed, the frontend container gets a forecast from the API container |
 
@@ -352,8 +360,6 @@ export VOLFORECAST_FRONTEND_URL=http://localhost:8080
 pytest -m integration -v
 ```
 
-`test_monitoring.py` checks identical vs shifted feature distributions, delayed target availability, and database metric writes.
-
 ## Continuous delivery
 
 `.github/workflows/cd.yml` turns every merge into `main` into published Docker images on
@@ -364,6 +370,8 @@ GitHub Container Registry:
 | `ghcr.io/yszgit/sp500-vol-mlflow` | `docker/mlflow/Dockerfile` |
 | `ghcr.io/yszgit/sp500-vol-api` | `docker/api/Dockerfile` |
 | `ghcr.io/yszgit/sp500-vol-frontend` | `docker/frontend/Dockerfile` |
+| `ghcr.io/yszgit/sp500-vol-monitoring` | `docker/monitoring/Dockerfile` |
+| `ghcr.io/yszgit/sp500-vol-prefect` | `docker/prefect/Dockerfile` |
 | `ghcr.io/yszgit/sp500-vol-simulator` | `docker/simulator/Dockerfile` |
 
 1. **Pull request into `main`**: each image is built and smoke-tested (application
@@ -385,15 +393,15 @@ token with `read:packages`).
 | Tool | Role in this project | Status |
 |---|---|---|
 | **MLflow** | tracking server (SQLite backend, proxied artifact store) + model registry | done |
-| **Docker Compose** | starts the core stack locally and supports optional services | MLflow, Postgres, API, frontend, simulator done; other services planned |
+| **Docker Compose** | starts the whole stack locally: MLflow, Postgres, API, frontend and Prefect by default; the simulator and the monitoring services (Evidently worker, Prometheus, Grafana) as opt-in profiles | done |
 | **GitHub Actions** | CI: ruff + pytest on every push and PR, plus an integration job that tests the API container; CD: build, smoke-test and push images to GHCR on merge to main, then run the stack from them | done |
-| **Prefect** | runs the training pipeline as a flow and retrains when drift is detected | planned |
+| **Prefect** | runs the training pipeline as a flow and retrains when drift is detected | done |
 | **FastAPI** | model API: loads `@champion` from the registry, validated `/predict`, `/metrics`, hot reload | done |
 | **Flask** | frontend form that calls the model API | done |
 | **Traffic simulator** | replays held-out 2025 data through the API, with configurable drift injection | done |
 | **Evidently** | periodic drift and delayed-label performance metrics | done |
-| **PostgreSQL** | stores logged predictions and Evidently metrics | implemented |
-| **Prometheus** | scrapes API and monitoring worker | implemented |
+| **PostgreSQL** | stores logged predictions and Evidently metrics | done |
+| **Prometheus** | scrapes API and monitoring worker | done |
 | **Grafana** | dashboards and alerts, provisioned as code; the drift alert triggers retraining | done |
 
 ## Team & task split
@@ -485,7 +493,8 @@ drift for one minute. Insufficient data is not treated as normal data.
 contact point at the Prefect service. When the alert fires, Grafana POSTs its webhook, the
 receiver starts the training flow in the background (a second alert while it runs gets
 `training_already_running`), and the flow registers the new champion and calls
-`POST /model/reload`.
+`POST /model/reload`. `TRAIN_SYNTHETIC` (default `true`) decides whether retraining uses
+synthetic data or the real panel in `data/raw`.
 
 ### Demo and screenshots
 
