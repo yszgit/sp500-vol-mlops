@@ -11,6 +11,7 @@ from volforecast import flow
 def test_train_model(monkeypatch):
     mock_run = Mock()
     monkeypatch.setattr(flow.subprocess, "run", mock_run)
+    monkeypatch.delenv("TRAIN_SYNTHETIC", raising=False)
 
     flow.train_model.fn()
 
@@ -18,6 +19,18 @@ def test_train_model(monkeypatch):
         [sys.executable, "-m", "volforecast.train", "--synthetic"],
         check=True,
     )
+
+
+# TRAIN_SYNTHETIC=false retrains on the real panel instead of synthetic data
+@pytest.mark.parametrize("value", ["false", "False", "0", "no"])
+def test_train_model_on_real_data(monkeypatch, value):
+    mock_run = Mock()
+    monkeypatch.setattr(flow.subprocess, "run", mock_run)
+    monkeypatch.setenv("TRAIN_SYNTHETIC", value)
+
+    flow.train_model.fn()
+
+    mock_run.assert_called_once_with([sys.executable, "-m", "volforecast.train"], check=True)
 
 
 # Verify the API reload request

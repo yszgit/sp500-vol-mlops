@@ -109,6 +109,11 @@ services:
       MLFLOW_EXPERIMENT_NAME: ${MLFLOW_EXPERIMENT_NAME:-sp500-volatility}
       API_URL: http://api:8000
       ADMIN_TOKEN: ${ADMIN_TOKEN:-}
+      # Retraining data: synthetic by default, TRAIN_SYNTHETIC=false uses the real panel below
+      TRAIN_SYNTHETIC: ${TRAIN_SYNTHETIC:-true}
+      DATA_PATH: /data/sp500_panel.parquet
+    volumes:
+      - ./data/raw:/data:ro
     ports:
       - "127.0.0.1:4200:4200"
     depends_on:
