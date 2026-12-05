@@ -12,10 +12,16 @@ API_URL = os.getenv("API_URL", "http://localhost:8000")
 ADMIN_TOKEN = os.getenv("ADMIN_TOKEN", "")
 
 
+def use_synthetic() -> bool:
+    """TRAIN_SYNTHETIC=false retrains on the real panel at DATA_PATH; anything else is synthetic."""
+    return os.getenv("TRAIN_SYNTHETIC", "true").strip().lower() not in {"false", "0", "no"}
+
+
 # Execute the existing training pipeline
 @task(log_prints=True)
 def train_model():
-    subprocess.run([sys.executable, "-m", "volforecast.train", "--synthetic"], check=True)
+    args = ["--synthetic"] if use_synthetic() else []
+    subprocess.run([sys.executable, "-m", "volforecast.train", *args], check=True)
 
 
 # Reload the newly registered champion
